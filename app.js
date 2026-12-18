@@ -157,7 +157,7 @@ function teamStatsModule(G){
 }
 function playerStatsView(G){
   const analytics=playerAnalyticsModule(G);
-  return `<section class="gameViewPanel" data-game-view="player"><div class="viewTitle"><div><small>PLAYER INTELLIGENCE</small><h3>Player Stats</h3></div><span>Advanced analytics per player</span></div>${analytics||'<div class="card emptyView"><b>Player Stats will appear after the official final box score is published.</b><span>No player values are estimated before the source data is available.</span></div>'}</section>`;
+  return `<section class="gameViewPanel" data-game-view="player"><div class="viewTitle"><div><small>PLAYER INTELLIGENCE</small><h3>Player Stats</h3></div><button type="button" class="importBtn" data-box-export>EXPORT BOX SCORE XLSX</button></div>${analytics||'<div class="card emptyView"><b>Player Stats will appear after the official final box score is published.</b><span>No player values are estimated before the source data is available.</span></div>'}</section>`;
 }
 function playByPlayModule(G){return window.CourtIQPlayByPlay?.render(G)||'<section class="gameViewPanel" data-game-view="play"><p>Event explorer is unavailable. Reload the page.</p></section>';}
 function installGameViews(G){
@@ -166,6 +166,7 @@ function installGameViews(G){
   if(!tabs||!overview)return;
   tabs.innerHTML=[["overview","Overview"],["engine","Analytics Engine"],["team","Team Stats"],["player","Player Stats"],["play","Play-by-Play"],["lineups","Lineups"],["shots","Shot Chart"],["coach","Coach Brief"],["lab","Decision Lab"]].map(([key,label],i)=>`<button type="button" data-game-tab="${key}" class="${i===0?"active":""}">${label}</button>`).join("");
   overview.insertAdjacentHTML("beforebegin",'<section class="gameViewPanel" data-game-view="coach">'+(window.CourtIQGameIntelligence?.render(G)||"")+'</section>'+teamStatsModule(G)+playerStatsView(G)+playByPlayModule(G)+(window.CourtIQCourtAnalytics?.render(G)||"")+(window.CourtIQDecisionLab?.render(G)||"")+(window.CourtIQAnalyticsEngine?.render(G)||""));
+  document.querySelector("[data-box-export]")?.addEventListener("click",()=>exportCurrentGame(G,"xlsx"));
   const pbp=window.CourtIQPlayByPlay?.mount(G);
   window.CourtIQDecisionLab?.mount(G);
   [".kpis",".takeaways",".grid",".pgrid",".ask"].forEach(selector=>document.querySelectorAll(selector).forEach(el=>el.dataset.gameView="overview"));
@@ -187,13 +188,94 @@ function installGameViews(G){
     target?.scrollIntoView({block:"center",behavior:window.matchMedia('(prefers-reduced-motion: reduce)').matches?"auto":"smooth"});
   },(factor,side)=>{activate("play");window.CourtIQPlayByPlay?.focus(document,factor,side);document.querySelector('.pbpExplorer')?.scrollIntoView({block:"start"});},view=>{activate(view);document.querySelector('[data-game-view="'+view+'"]')?.scrollIntoView({block:'start'});});
 }
-function downloadBlob(name,type,content){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([content],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000);}
+function downloadBlob(name,type,content){const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([content],{type}));a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),60000);}
+// Keep the source totals independent of player sums (team rebounds, turnovers).
+function gameBoxRows(G){
+  const number=v=>typeof v==="number"&&Number.isFinite(v)?v:
+    typeof v==="string"&&/^[+-]?\d+(\.\d+)?$/.test(v.trim())?Number(v):null;
+  const sum=(a,b)=>a==null||b==null?null:a+b;
+  const diff=(a,b)=>a==null||b==null||a<b?null:a-b;
+  const pct=(m,a,value)=>a==null||m==null?(a===0?null:number(value)):a>0?Math.round(1000*m/a)/10:null;
+  const header=["Team","Player","Role","MIN","PTS","FGM","FGA","FG%","2PM","2PA","2P%","3PM","3PA","3P%","FTM","FTA","FT%","OREB","DREB","REB","AST","TO","STL","BLK","PF","+/-"];
+  const rows=[header],missing=[],individual=[];
+  for(const [side,col,score] of [["home",1,G.hs],["away",2,G.as]]){
+    const players=Array.isArray(G.players?.[side])?G.players[side].filter(p=>p?.name):[];
+    if(!players.length)missing.push(G[side]||side);
+    const stats=Array.isArray(G.stats)?G.stats:[];
+    const stat=label=>stats.find(r=>r?.[0]===label)?.[col];
+    const total={...(G.raw?.[side]?.raw??G.raw?.[side])};
+    total.points??=score??stat("Points");
+    for(const [key,label] of Object.entries({oreb:"Offensive Rebounds",dreb:"Defensive Rebounds",ast:"Assists",tov:"Turnovers",steals:"Steals",blocks:"Blocks"}))total[key]??=stat(label);
+    for(const [label,m,a] of [["FG","fgm","fga"],["2P","two_pm","two_pa"],["3P","three_pm","three_pa"],["FT","ftm","fta"]]){
+      const pair=String(stat(label)).match(/^(\d+)\s*\/\s*(\d+)$/);
+      if(pair){total[m]??=pair[1];total[a]??=pair[2];}
+    }
+    for(const p of [...players,total]){
+      const isTotal=p===total;
+      const clock=String(p.minutes).trim().match(/^(\d+):([0-5]\d)$/);
+      const minutes=clock?+clock[1]+Number(clock[2])/60:number(p.minutes);
+      const m3=number(p.three_pm),a3=number(p.three_pa),ft=number(p.ftm),fta=number(p.fta);
+      const m2=number(p.two_pm)??diff(number(p.fgm),m3),a2=number(p.two_pa)??diff(number(p.fga),a3);
+      const fg=number(p.fgm)??sum(m2,m3),fga=number(p.fga)??sum(a2,a3);
+      const off=number(p.oreb),def=number(p.dreb);
+      const role=isTotal?"":p.dnp||p.played===false||/^DNP/i.test(p.status||p.minutes)?"DNP":p.starter===true?"Starter":p.starter===false?"Bench":"";
+      const row=[G[side],isTotal?"TEAM TOTAL":p.name,role,minutes,number(p.points),fg,fga,pct(fg,fga,p.fg_pct),m2,a2,pct(m2,a2,p.two_pct),m3,a3,pct(m3,a3,p.three_pct),ft,fta,pct(ft,fta,p.ft_pct),off,def,number(p.rebounds??p.reb)??sum(off,def),number(p.ast),number(p.tov??p.turnovers),number(p.steals??p.stl),number(p.blocks??p.blk),number(p.pf??p.fouls),number(p.plus_minus)];
+      if(!isTotal)individual.push({row,p,side});
+      if(!isTotal||row.slice(3).some(v=>v!=null))rows.push(row);
+    }
+  }
+  return {rows,missing,individual};
+}
+
+// Small, offline OOXML workbook. ZIP entries are stored without compression.
+function gameBoxWorkbook(rows){
+  const enc=new TextEncoder(),parts=[],directory=[];
+  const u16=n=>[n&255,(n>>>8)&255],u32=n=>[...u16(n),...u16(n>>>16)];
+  let offset=0;
+  function entry(path,xml){
+    const name=enc.encode(path),data=enc.encode(xml);
+    let crc=-1;
+    for(const byte of data){
+      crc^=byte;
+      for(let i=0;i<8;i++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);
+    }
+    const fields=[...u16(20),0,0,0,0,0,0,33,0,...u32(~crc),...u32(data.length),...u32(data.length),...u16(name.length),0,0];
+    const local=new Uint8Array([80,75,3,4,...fields,...name]);
+    directory.push(new Uint8Array([80,75,1,2,20,0,...fields,...Array(10).fill(0),...u32(offset),...name]));
+    parts.push(local,data);
+    offset+=local.length+data.length;
+  }
+  const ns="http://schemas.openxmlformats.org",ss=ns+"/spreadsheetml/2006/main",rel=ns+"/officeDocument/2006/relationships";
+  const links=(type,target)=>'<Relationships xmlns="'+ns+'/package/2006/relationships"><Relationship Id="rId1" Type="'+rel+'/'+type+'" Target="'+target+'"/></Relationships>';
+  entry("[Content_Types].xml",'<Types xmlns="'+ns+'/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>');
+  entry("_rels/.rels",links("officeDocument","xl/workbook.xml"));
+  entry("xl/workbook.xml",'<workbook xmlns="'+ss+'" xmlns:r="'+rel+'"><sheets><sheet name="Box Score" sheetId="1" r:id="rId1"/></sheets></workbook>');
+  entry("xl/_rels/workbook.xml.rels",links("worksheet","worksheets/sheet1.xml"));
+  const escape=v=>String(v).replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g,"").replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;");
+  const cell=v=>v==null?"<c/>":typeof v==="number"?'<c><v>'+v+'</v></c>':'<c t="inlineStr"><is><t>'+escape(v)+'</t></is></c>';
+  entry("xl/worksheets/sheet1.xml",'<worksheet xmlns="'+ss+'"><cols><col min="1" max="2" width="28" customWidth="1"/><col min="3" max="26" width="11" customWidth="1"/></cols><sheetData>'+rows.map(r=>"<row>"+r.map(cell).join("")+"</row>").join("")+'</sheetData><autoFilter ref="A1:Z'+rows.length+'"/></worksheet>');
+  const count=directory.length,size=directory.reduce((n,d)=>n+d.length,0);
+  return new Blob([...parts,...directory,new Uint8Array([80,75,5,6,0,0,0,0,...u16(count),...u16(count),...u32(size),...u32(offset),0,0])],{type:"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"});
+}
 function exportCurrentGame(G,format){
   const safe=String(G.id||"game").replace(/[^a-z0-9_-]/gi,"-");
   if(format==="json") return downloadBlob(`courtiq-${safe}.json`,"application/json",JSON.stringify(G,null,2));
+  const {rows:box,missing,individual}=gameBoxRows(G);
+  if(box.length===1)return alert("אין נתוני Box Score לייצוא במשחק הזה.");
+  if(format==="xlsx"){
+    if(missing.length&&!confirm("חסרות שורות שחקנים עבור "+missing.join(", ")+". להוריד את הנתונים הזמינים בלבד?"))return;
+    const workbook=gameBoxWorkbook(box);
+    return downloadBlob("courtiq-"+safe+"-box-score.xlsx",workbook.type,workbook);
+  }
+  if(missing.length===2)return alert("אין נתוני שחקנים. להורדת סיכומי הקבוצות בחר EXPORT BOX SCORE XLSX.");
   const quote=v=>'"'+String(v??"").replaceAll('"','""')+'"';
   const header=["team","player","role","minutes","points","rebounds","assists","turnovers","fg_pct","two_pct","three_pct","ft_pct","efg_pct","ts_pct","pps","three_pa_rate_pct","ast_to","pts_per_40","reb_per_40","ast_per_40","play_end_share_pct","oreb_pct","dreb_pct","box_impact_per_40","plus_minus"];
-  const rows=[header,...[[G.home,G.players?.home||[]],[G.away,G.players?.away||[]]].flatMap(([team,players])=>players.map(p=>[team,p.name,window.CourtIQGameIntelligence?.role(G,team===G.home?"home":"away",p)?.toLowerCase()||"unknown",p.minutes,p.points,p.rebounds,p.ast,p.tov,p.fg_pct,p.two_pct,p.three_pct,p.ft_pct,p.efg,p.ts,p.pps,p.three_pa_rate,p.ast_to,p.points_per_40,p.rebounds_per_40,p.assists_per_40,p.play_end_share,p.oreb_pct,p.dreb_pct,p.box_impact_per_40,p.plus_minus]))];
+  header.push("fgm","fga","two_pm","two_pa","three_pm","three_pa","ftm","fta","oreb","dreb","steals","blocks","pf");
+  const rows=[header,...individual.map(({row:r,p,side})=>[
+    r[0],r[1],window.CourtIQGameIntelligence?.role?.(G,side,p)?.toLowerCase()||r[2].toLowerCase()||"unknown",
+    r[3],r[4],r[19],r[20],r[21],r[7],r[10],r[13],r[16],p.efg,p.ts,p.pps,p.three_pa_rate,p.ast_to,p.points_per_40,p.rebounds_per_40,p.assists_per_40,p.play_end_share,p.oreb_pct,p.dreb_pct,p.box_impact_per_40,r[25],
+    r[5],r[6],r[8],r[9],r[11],r[12],r[14],r[15],r[17],r[18],r[22],r[23],r[24]
+  ])];
   downloadBlob(`courtiq-${safe}-players.csv`,"text/csv;charset=utf-8","\ufeff"+rows.map(r=>r.map(quote).join(",")).join("\n"));
 }
 function pnrModule(){return `<section class="pgrid"><div class="card box audit"><h3>PnR Intelligence — scoring sample</h3><div class="coverage"><div class="card cov"><b>23</b><small>PnR points</small></div><div class="card cov"><b>10</b><small>scoring clips</small></div><div class="card cov"><b>78.3%</b><small>points ≤12 sec</small></div><div class="card cov"><b>10</b><small>points final 6 sec</small></div></div><div class="insight">18 of 23 supplied PnR scoring points came with 12 seconds or fewer on the shot clock.</div><div class="insight">Switch: 8 pts · Hedge / Show: 8 · Under / Contain: 5 · Other late-clock: 2.</div><div class="insight warning">SCORING-SAMPLE LIMITATION: this does not establish coverage frequency, PPP or defensive efficiency. Full PnR outcomes are required.</div></div><div class="card box audit"><h3>PnR Coverage × Shot Clock — points</h3><table class="stats matrix"><tr><th>Coverage</th><th>18–12</th><th>12–6</th><th>6–0</th><th>Total</th></tr><tr><td>Hedge / Show</td><td>2</td><td>6</td><td>0</td><td>8</td></tr><tr><td>Switch</td><td>0</td><td>0</td><td>8</td><td>8</td></tr><tr><td>Under / Contain</td><td>3</td><td>0</td><td>2</td><td>5</td></tr><tr><td>Other late-clock</td><td>0</td><td>2</td><td>0</td><td>2</td></tr></table><div class="insight">Film read: switch scoring included two corner threes and a rim finish; Hedge / Show scoring continued the advantage into paint/rim finishes.</div></div></section>`}
@@ -205,7 +287,7 @@ document.querySelector("#app").innerHTML=`<div class="app"><aside class="side"><
 document.querySelector(".v2bar b").textContent="MACCABI BNOT ASHDOD · BUILD 120";
 const exportActions=document.createElement("span");
 exportActions.className="exportActions";
-exportActions.innerHTML='<button id="exportJson" class="importBtn secondaryAction">EXPORT JSON</button><button id="exportCsv" class="importBtn secondaryAction">EXPORT PLAYERS CSV</button>';
+exportActions.innerHTML='<button id="exportBox" class="importBtn secondaryAction">EXPORT BOX SCORE XLSX</button><button id="exportJson" class="importBtn secondaryAction">EXPORT JSON</button><button id="exportCsv" class="importBtn secondaryAction">EXPORT PLAYERS CSV</button>';
 document.querySelector(".pills").appendChild(exportActions);
 installGameViews(G);
 document.querySelector(".ask").insertAdjacentHTML("beforebegin",intelligenceSuite(G));
@@ -221,6 +303,7 @@ document.querySelector("#fullReport").onclick=openFullReport;
 document.querySelector("#accountBtn").onclick=openAccount;
 document.querySelector("#playersHub").onclick=()=>window.CourtIQPlayers?.openPlayers();
 document.querySelector("#comparePlayers").onclick=()=>window.CourtIQPlayers?.openPlayerCompare();
+document.querySelector("#exportBox").onclick=()=>exportCurrentGame(G,"xlsx");
 document.querySelector("#exportJson").onclick=()=>exportCurrentGame(G,"json");
 document.querySelector("#exportCsv").onclick=()=>exportCurrentGame(G,"csv");
 window.CourtIQCoach?.install();
@@ -237,7 +320,7 @@ function organizeWorkspace(){
   more.className="workspaceMore";
   more.innerHTML='<summary>More tools</summary><div class="workspaceTools"></div>';
   const tools=more.querySelector(".workspaceTools");
-  ["playersHub","comparePlayers","opponentScout","importUrl","compareTeams","importGame","exportJson","exportCsv"].forEach(id=>{
+  ["playersHub","comparePlayers","opponentScout","importUrl","compareTeams","importGame","exportBox","exportJson","exportCsv"].forEach(id=>{
     const node=document.getElementById(id);if(node)tools.appendChild(node);
   });
   bar.appendChild(more);
