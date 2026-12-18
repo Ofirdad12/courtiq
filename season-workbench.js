@@ -11,12 +11,76 @@
  }
  function season(g){if(g.season)return String(g.season);const t=dateValue(g.date);if(t==null)return 'Unknown season';const d=new Date(t),y=d.getUTCFullYear()-(d.getUTCMonth()<6?1:0);return y+'–'+String(y+1).slice(-2);}
  function sourceKey(g){try{const u=new URL(g.sourceUrl||g.source_url);u.hash='';for(const key of [...u.searchParams.keys()])if(key.startsWith('utm_'))u.searchParams.delete(key);u.searchParams.sort();return u.href.replace(/\/$/,'');}catch(_){return String(g._dbId||g.id||'');}}
- function prepare(entries,demo=false){
-  const unique=new Map();let excluded=0,duplicates=0;
-  for(const [key,g] of entries){if(!g?.home||!g?.away||(!demo&&(!key.startsWith('db_')||!g._dbId))){excluded++;continue;}const id=sourceKey(g)||key;if(unique.has(id))duplicates++;unique.set(id,{key,g,date:dateValue(g.date),season:season(g)});}
-  return {entries:[...unique.values()],excluded,duplicates,demo};
+ const norm=name=>String(name??'').normalize('NFC').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,'').trim().replace(/\s+/g,' ').toLowerCase();
+ const missing=v=>v==null||typeof v==='string'&&!v.trim()||Array.isArray(v)&&!v.length;
+ function supplement(a,b){
+  const out={...a};
+  for(const [k,v] of Object.entries(b||{}))if(missing(out[k])&&!missing(v)&&!['__proto__','constructor','prototype'].includes(k))out[k]=v;
+  return out;
  }
- function select(data,filter={}){return data.entries.filter(e=>{const g=e.g,side=g.home===filter.team?'home':g.away===filter.team?'away':null;if(!side)return false;const opponent=g[side==='home'?'away':'home'];return (!filter.competition||g.comp===filter.competition)&&(!filter.season||e.season===filter.season)&&(!filter.venue||side===filter.venue)&&(!filter.opponent||opponent===filter.opponent)&&(!filter.from||(e.date!=null&&e.date>=dateValue(filter.from)))&&(!filter.to||(e.date!=null&&e.date<=dateValue(filter.to)));}).map(e=>({...e,side:e.g.home===filter.team?'home':'away'})).sort((a,b)=>a.date==null?(b.date==null?a.key.localeCompare(b.key):1):b.date==null?-1:a.date-b.date||a.key.localeCompare(b.key));}
+ function combine(a,b){
+  const g=supplement(a,b);
+  if(dateValue(a.date)==null&&dateValue(b.date)!=null)g.date=b.date;
+  for(const field of ['raw','players']){
+   if(!b[field])continue;
+   g[field]=supplement(a[field],b[field]);
+   for(const side of ['home','away']){
+    const left=a[field]?.[side],right=b[field]?.[side];
+    if(!left||!right)continue;
+    if(field==='raw'){
+     const merged=supplement(left,right);
+     // Never combine two inconsistent box scores field by field.
+     g.raw[side]=['points','two_pm','two_pa','three_pm','three_pa','ftm','fta','oreb','dreb','tov'].some(k=>!missing(left[k])&&!missing(right[k])&&Number(left[k])!==Number(right[k]))?left:merged;
+    }
+    else if(Array.isArray(left)&&Array.isArray(right)){
+     // Keep one roster intact to avoid counting a translated name twice.
+     const score=list=>list.reduce((n,p)=>n+Object.values(p||{}).filter(v=>!missing(v)).length,0);
+     g.players[side]=score(right)>score(left)?right:left;
+    }
+   }
+  }
+  return g;
+ }
+ function prepare(entries,demo=false,links=new Map()){
+  const names=new Map(),unique=new Map(),byResult=new Map(),variants=new Map();
+  let excluded=0,duplicates=0,conflicts=0;
+  function canonical(value){
+   const id=norm(value),key=links.get(id)||id;
+   if(!names.has(key))names.set(key,String(value).trim().replace(/\s+/g,' '));
+   if(!variants.has(key))variants.set(key,new Set());
+   variants.get(key).add(String(value));
+   return names.get(key);
+  }
+  const records=entries.filter(([key,g])=>g?.home&&g.away&&(demo||key.startsWith('db_')&&g._dbId));
+  excluded=entries.length-records.length;
+  for(const [,g] of records)for(const value of [g.home,g.away])if(!links.has(norm(value)))canonical(value);
+  for(const [key,original] of records){
+   const g={...original,home:canonical(original.home),away:canonical(original.away)};
+   if(g.home===g.away){conflicts++;continue;}
+   const date=dateValue(g.date),hs=numeric(g.hs),as=numeric(g.as);
+   const id=JSON.stringify([sourceKey(g)||key,g.home,g.away]);
+   const result=date!=null&&hs!=null&&as!=null&&hs+as>0?JSON.stringify([date,g.home,g.away,hs,as]):null;
+   const existing=unique.get(id)||(result&&byResult.get(result));
+   if(existing){
+    const old=existing.g;
+    if((date!=null&&existing.date!=null&&date!==existing.date)||old.home!==g.home||old.away!==g.away||[ 'hs','as' ].some(k=>numeric(old[k])!=null&&numeric(g[k])!=null&&numeric(old[k])!==numeric(g[k]))){
+     conflicts++;continue;
+    }
+    duplicates++;
+    existing.g=combine(old,g);
+    existing.date=dateValue(existing.g.date);
+    existing.season=season(existing.g);
+    unique.set(id,existing);
+    if(result)byResult.set(result,existing);
+   }else{
+    const item={key,g,date,season:season(g)};
+    unique.set(id,item);
+    if(result)byResult.set(result,item);
+   }
+  }
+  return {entries:[...new Set(unique.values())],excluded,duplicates,conflicts,demo,variants};
+ }
+ function select(data,filter={}){return data.entries.filter(e=>{const g=e.g,side=norm(g.home)===norm(filter.team)?'home':norm(g.away)===norm(filter.team)?'away':null;if(!side)return false;const opponent=g[side==='home'?'away':'home'];return (!filter.competition||g.comp===filter.competition)&&(!filter.season||e.season===filter.season)&&(!filter.venue||side===filter.venue)&&(!filter.opponent||opponent===filter.opponent)&&(!filter.from||(e.date!=null&&e.date>=dateValue(filter.from)))&&(!filter.to||(e.date!=null&&e.date<=dateValue(filter.to)));}).map(e=>({...e,side:norm(e.g.home)===norm(filter.team)?'home':'away'})).sort((a,b)=>a.date==null?(b.date==null?a.key.localeCompare(b.key):1):b.date==null?-1:a.date-b.date||a.key.localeCompare(b.key));}
  // Use the same possession estimates as the single-game view, without modifying games.
  function advanced(g,side,points,allowed){
   if(points==null||allowed==null)return null;
@@ -63,6 +127,58 @@
    oppEfg:metric(rate(oppSum(s=>s.two.made+1.5*s.three.made),oppSum(s=>s.two.attempts+s.three.attempts)),oppShots.length)
   };
  }
+ function consolidated(rows){
+  const groups=new Map(),roster=new Map();
+  for(const r of rows){
+   const key=JSON.stringify([r.season,r.g.comp||'—']);
+   if(!groups.has(key))groups.set(key,[]);
+   groups.get(key).push(r);
+   for(const p of root.CourtIQPlayerScan?.analyze(r.g,r.side,0)?.rows||[]){
+    if(!roster.has(p.name))roster.set(p.name,[]);
+    roster.get(p.name).push({...r.g.players[r.side][p.index],...p});
+   }
+  }
+  const table=(headers,body)=>'<div class="playerScroll" dir="ltr"><table class="stats seasonGames"><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+body.map(row=>'<tr>'+row.map(v=>'<td><bdi>'+esc(v)+'</bdi></td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  const splits=[...groups].map(([key,group])=>{
+   const m=aggregate(group).metrics;
+   return [...JSON.parse(key),group.length,...['points','allowed','margin','ortg','drtg','net','pace'].map(k=>format(m[k].value,k))];
+  });
+  function total(list,key){
+   const values=list.map(r=>{
+    if(key==='rebounds'&&missing(r?.rebounds)){
+     const o=numeric(r?.oreb),d=numeric(r?.dreb);
+     return numeric(r?.reb)??(o!=null&&d!=null?o+d:null);
+    }
+    return numeric(r?.[key]);
+   }).filter(v=>v!=null);
+   if(!values.length)return '—';
+   const sum=values.reduce((a,b)=>a+b,0);
+   return (key==='minutes'?sum.toFixed(1):sum)+(values.length<list.length?' ('+values.length+'/'+list.length+')':'');
+  }
+  const fields=['oreb','dreb','rebounds','ast','tov','stl','blk','pf'];
+  const titles=['ORB','DRB','REB','AST','TOV','STL','BLK','PF'];
+  const totals=[false,true].map(opponent=>{
+   const list=rows.map(r=>{
+    const side=opponent?(r.side==='home'?'away':'home'):r.side;
+    const raw={...r.g.raw?.[side],points:opponent?r.allowed:r.points};
+    const shots=opponent?r.oppShots:r.shots;
+    const labels=['Offensive Rebounds','Defensive Rebounds','Rebounds','Assists','Turnovers','Steals','Blocks','Fouls'];
+    fields.forEach((k,i)=>{
+     if(missing(raw[k])&&Array.isArray(r.g.stats))raw[k]=r.g.stats.find(line=>line?.[0]===labels[i])?.[side==='home'?1:2];
+    });
+    for(const k of ['two','three','ft']){
+     raw[k+'M']=shots?.[k].made;raw[k+'A']=shots?.[k].attempts;
+    }
+    return raw;
+   });
+   return [opponent?'יריבות':'קבוצה',...['points','twoM','twoA','threeM','threeA','ftM','ftA',...fields].map(k=>total(list,k))];
+  });
+  const players=[...roster].map(([name,list])=>[name,list.length,...['minutes','points',...fields].map(k=>total(list,k))]).sort((a,b)=>Number(b[3])-Number(a[3]));
+  return '<h4>כל המסגרות והעונות בבחירה</h4>'+table(['עונה','מפעל','GP','PPG','Opp PPG','+/−','ORtg','DRtg','Net','Pace'],splits)+
+   '<h4>סיכום מצטבר מול היריבות</h4>'+table(['צד','PTS','2PM','2PA','3PM','3PA','FTM','FTA',...titles],totals)+
+   '<p class="metricNote">בסוגריים מופיע מספר הרשומות עם נתון זמין מתוך הסך הכולל. מקף מציין נתון חסר.</p>'+
+   (players.length?'<details class="analysisAdvanced"><summary>סגל הקבוצה · נתונים מצטברים לפי שם ('+players.length+')</summary><p>הסיכום מבוסס על שורות שחקנים עם נתוני קליעה תקינים. מספר הרשומות אינו מעיד בהכרח על דקות משחק.</p>'+table(['שם','רשומות','MIN','PTS',...titles],players)+'</details>':'');
+ }
  function teamPanel(rows,c,size){
   const record=list=>list.filter(r=>r.margin>0).length+'–'+list.filter(r=>r.margin<0).length;
   const groups=new Map();
@@ -78,7 +194,7 @@
   return `<section dir="rtl" style="margin:16px 0">
    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px">${cards.map(([k,v])=>`<div style="background:#11243b;color:#d2e1f2;border:1px solid #31506b;padding:13px;border-radius:12px">${k}<strong dir="ltr" style="display:block;font-size:24px;color:#66e4cd;text-align:right">${v}</strong></div>`).join('')}</div>
    ${delta.net==null?'':`<p>ב־${size} המשחקים האחרונים לעומת ${size} הקודמים, השינוי ב־Net Rating הוא <bdi dir="ltr">${change(delta.net)}</bdi> ל־100 פוזשנים. השינוי בהתקפה <bdi dir="ltr">${change(delta.ortg)}</bdi> ובספיגה <bdi dir="ltr">${change(delta.drtg)}</bdi>. ירידה בספיגה משקפת שיפור בהגנה.</p>`}
-   <h4>מגמה חודשית</h4><div class="playerScroll" dir="ltr"><table class="stats seasonGames"><thead><tr><th>חודש</th><th>GP</th><th>W–L</th>${keys.map(k=>'<th>'+labels[k]+'</th>').join('')}<th>GP · ORtg</th></tr></thead><tbody>
+   ${consolidated(rows)}<h4>מגמה חודשית</h4><div class="playerScroll" dir="ltr"><table class="stats seasonGames"><thead><tr><th>חודש</th><th>GP</th><th>W–L</th>${keys.map(k=>'<th>'+labels[k]+'</th>').join('')}<th>GP · ORtg</th></tr></thead><tbody>
    ${[...groups].map(([month,list])=>{const m=aggregate(list).metrics;return `<tr><th>${month}</th><td>${list.length}</td><td>${record(list)}</td>${keys.map(k=>'<td>'+format(m[k].value,k)+'</td>').join('')}<td>${m.net.n}</td></tr>`;}).join('')}
    </tbody></table></div>
    <p class="metricNote">המאזן כולל רק תוצאות מוכרעות שנשמרו. היעילות מחושבת לפי סך הנקודות ל־100 פוזשנים משוערים של כל צד בנפרד. הקצב משותף לשתי הקבוצות ומותאם להארכות. הוא מוצג רק כשיש נתוני רבעים ובסיס זמן אחיד של 40 או 48 דקות. מקף מציין שאין מספיק נתונים.</p>
@@ -108,25 +224,48 @@
   return '<div class="seasonTrend"><svg viewBox="0 0 760 230" role="img" aria-label="'+esc(labels[key])+' by dated game; gaps mean missing inputs"><line x1="50" x2="710" y1="180" y2="180"/><line x1="50" x2="710" y1="40" y2="40"/><text x="40" y="184" text-anchor="end">'+min.toFixed(1)+'</text><text x="40" y="44" text-anchor="end">'+max.toFixed(1)+'</text>'+values.map((v,i)=>v==null?'':(i>0&&values[i-1]!=null?'<line class="seasonTrendLine" x1="'+x(i-1)+'" y1="'+y(values[i-1])+'" x2="'+x(i)+'" y2="'+y(v)+'"/>':'')+'<circle cx="'+x(i)+'" cy="'+y(v)+'" r="5"><title>'+esc(dated[i].g.date)+' · '+esc(dated[i].g[dated[i].side==='home'?'away':'home'])+' · '+format(v,key)+'</title></circle>').join('')+'<text x="50" y="212">'+esc(dated[0].g.date)+'</text><text x="710" y="212" text-anchor="end">'+esc(dated.at(-1).g.date)+'</text></svg><p class="metricNote">Chronological records are spaced equally, not by elapsed days. Missing inputs break the line; unknown dates are excluded. This shows individual games, not statistical significance.</p></div>';
  }
  function open(entries,{mode='team',demos=[],onGame}={}){
-  const modal=root.document.createElement('div');modal.className='modal';modal.innerHTML='<div class="modalCard seasonWorkbench"><button type="button" class="modalX" aria-label="Close season analysis">×</button><small class="eyebrow">COURTIQ · SEASON ANALYSIS</small><h2>Season intelligence · ניתוח לאורך העונה</h2><div class="seasonScope"></div><div class="seasonTabs"><button type="button" data-season-mode="team">Team trends · ניתוח קבוצתי לאורך העונה</button><button type="button" data-season-mode="player">Player profile · אישי</button></div><div class="seasonFilters"></div><div class="seasonResults" aria-live="polite"></div></div>';root.document.body.appendChild(modal);
-  let autoSeason=true,preview=false,filter={team:'',competition:'',season:'',venue:'',opponent:'',from:'',to:''},player='',trend='points',window=mode==='player'?4:5;
+  const modal=root.document.createElement('div');modal.className='modal';modal.innerHTML='<div class="modalCard seasonWorkbench"><button type="button" class="modalX" aria-label="Close season analysis">×</button><small class="eyebrow">COURTIQ · SEASON ANALYSIS</small><h2>Season intelligence · ניתוח לאורך העונה</h2><div class="seasonScope"></div><div class="seasonTabs"><button type="button" data-season-mode="team">Team trends · כל נתוני הקבוצה</button><button type="button" data-season-mode="player">Player profile · אישי</button></div><div class="seasonFilters"></div><div class="teamLinks"></div><div class="seasonResults" aria-live="polite"></div></div>';root.document.body.appendChild(modal);
+  let storageKey=null,links=new Map();
+  try{
+   const club=root.CourtIQMultiClub?.activeClubId();
+   if(club){storageKey='cq.team.names.v1.'+club;links=new Map(JSON.parse(root.localStorage.getItem(storageKey)||'[]'));}
+  }catch{storageKey=null;}
+  let preview=false,filter={team:'',competition:'',season:'',venue:'',opponent:'',from:'',to:''},player='',trend='points',window=mode==='player'?4:5;
   const draw=()=>{
-   const data=prepare(preview?demos:entries,preview),teams=[...new Set(data.entries.flatMap(e=>[e.g.home,e.g.away]))].sort();if(!teams.includes(filter.team))filter.team=teams[0]||'';
-   const scope=modal.querySelector('.seasonScope');scope.innerHTML='<p class="seasonSource '+(preview?'preview':'')+'">'+(preview?'DEMONSTRATION PREVIEW · not official season history':'SAVED OFFICIAL GAMES ONLY')+' · '+data.entries.length+' unique games · '+data.duplicates+' duplicate records omitted</p>'+(demos.length?'<button type="button" class="importBtn seasonPreview">'+(preview?'RETURN TO OFFICIAL HISTORY':'OPEN DEMONSTRATION PREVIEW')+'</button>':'');scope.querySelector('.seasonPreview')?.addEventListener('click',()=>{autoSeason=true;preview=!preview;filter={team:'',competition:'',season:'',venue:'',opponent:'',from:'',to:''};player='';draw();});
+   const data=prepare(preview?demos:entries,preview,preview?new Map():links),teams=[...new Set(data.entries.flatMap(e=>[e.g.home,e.g.away]))].sort();if(!teams.includes(filter.team))filter.team=teams[0]||'';
+   const scope=modal.querySelector('.seasonScope');scope.innerHTML='<p class="seasonSource '+(preview?'preview':'')+'">'+(preview?'DEMONSTRATION PREVIEW · not official season history':'SAVED OFFICIAL GAMES ONLY')+' · '+data.entries.length+' unique games · '+data.duplicates+' duplicates consolidated · '+data.conflicts+' conflicts excluded</p>'+(demos.length?'<button type="button" class="importBtn seasonPreview">'+(preview?'RETURN TO OFFICIAL HISTORY':'OPEN DEMONSTRATION PREVIEW')+'</button>':'');scope.querySelector('.seasonPreview')?.addEventListener('click',()=>{preview=!preview;filter={team:'',competition:'',season:'',venue:'',opponent:'',from:'',to:''};player='';draw();});
    const options=(values,current)=>'<option value="">All</option>'+values.map(v=>'<option value="'+esc(v)+'"'+(v===current?' selected':'')+'>'+esc(v)+'</option>').join('');
    const teamEntries=data.entries.filter(e=>[e.g.home,e.g.away].includes(filter.team)),competitions=[...new Set(teamEntries.map(e=>e.g.comp||'').filter(Boolean))].sort(),seasons=[...new Set(teamEntries.map(e=>e.season))].sort(),opponents=[...new Set(teamEntries.map(e=>e.g.home===filter.team?e.g.away:e.g.home))].sort();
    for(const [key,values] of [['competition',competitions],['season',seasons],['opponent',opponents]])if(filter[key]&&!values.includes(filter[key]))filter[key]='';
-   if(autoSeason&&mode==='team'&&teamEntries.length){
-    filter.season=teamEntries.slice().sort((a,b)=>(b.date??-Infinity)-(a.date??-Infinity))[0].season;
-    autoSeason=false;
+   const controls=modal.querySelector('.teamLinks');
+   controls.innerHTML='';
+   if(mode==='team'&&filter.team){
+    const id=norm(filter.team),variants=[...(data.variants.get(id)||[])];
+    const reset=()=>{filter={team:filter.team,season:'',competition:'',venue:'',opponent:'',from:'',to:''};draw();};
+    const linked=[...links].filter(([,target])=>target===id);
+    const choices=teams.filter(t=>t!==filter.team&&!opponents.includes(t)&&![...links.values()].includes(norm(t)));
+    controls.innerHTML='<div dir="rtl"><button class="importBtn allTeamData" type="button">כל נתוני הקבוצה</button><details class="analysisAdvanced"><summary>שמות הקבוצה · '+variants.length+'</summary><p>'+variants.map(esc).join(' · ')+'</p>'+
+     (!preview?'<p>קישור שמות של אותה קבוצה בלבד. יש לבדוק מגדר וקבוצת גיל לפני קישור. '+(storageKey?'הקישור נשמר בדפדפן עבור המועדון.':'הקישור תקף לחלון הנוכחי.')+'</p><select aria-label="שם נוסף לקבוצה" class="teamAlias"><option value="">בחירת שם נוסף</option>'+choices.map(t=>'<option>'+esc(t)+'</option>').join('')+'</select> <button type="button" class="importBtn addAlias">קישור שם</button> '+linked.map(([key])=>'<button class="importBtn" type="button" data-unlink="'+esc(key)+'">ניתוק '+esc(key)+'</button>').join(''):'')+'</details></div>';
+    controls.querySelector('.allTeamData').onclick=reset;
+    function save(){
+     try{if(storageKey)root.localStorage.setItem(storageKey,JSON.stringify([...links]));}catch{storageKey=null;}
+     reset();
+    }
+    if(!preview){
+     controls.querySelector('.addAlias').onclick=()=>{
+      const name=controls.querySelector('.teamAlias').value;
+      if(choices.includes(name)){links.set(norm(name),id);save();}
+     };
+     controls.querySelectorAll('[data-unlink]').forEach(btn=>btn.onclick=()=>{links.delete(btn.dataset.unlink);save();});
+    }
    }
-   const selected=select(data,filter),names=[...new Set(selected.flatMap(e=>(root.CourtIQPlayerScan?.analyze(e.g,e.side,0).rows||[]).map(p=>p.name)))].sort();if(!names.includes(player))player=names[0]||'';
+   const selected=select(data,filter).filter(({g})=>!g.isLive&&!/^(live|scheduled|in.progress|postponed|cancelled|halftime)$/i.test(g.status||g.gameStatus||'')&&(numeric(g.hs)>0||numeric(g.as)>0)),names=[...new Set(selected.flatMap(e=>(root.CourtIQPlayerScan?.analyze(e.g,e.side,0).rows||[]).map(p=>p.name)))].sort();if(!names.includes(player))player=names[0]||'';
    modal.querySelector('.seasonFilters').innerHTML='<label>Team<select data-filter="team">'+teams.map(t=>'<option'+(t===filter.team?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label><label>Competition<select data-filter="competition">'+options(competitions,filter.competition)+'</select></label><label>Season<select data-filter="season">'+options(seasons,filter.season)+'</select></label><label>Venue<select data-filter="venue"><option value="">All</option><option value="home"'+(filter.venue==='home'?' selected':'')+'>Home</option><option value="away"'+(filter.venue==='away'?' selected':'')+'>Away</option></select></label><label>Opponent<select data-filter="opponent">'+options(opponents,filter.opponent)+'</select></label><label>Comparison window<select class="seasonWindow">'+[3,4,5,10].map(n=>'<option value="'+n+'"'+(window===n?' selected':'')+'>Last '+n+' vs previous '+n+'</option>').join('')+'</select></label>'+(mode==='player'?'<label>Player<select class="seasonPlayer">'+names.map(n=>'<option'+(n===player?' selected':'')+'>'+esc(n)+'</option>').join('')+'</select></label>':'')+'<label>From date<input type="date" class="seasonFrom" value="'+esc(filter.from)+'"></label><label>To date<input type="date" class="seasonTo" value="'+esc(filter.to)+'"></label><div class="seasonDateApply"><button type="button" class="importBtn seasonApplyDates">APPLY DATE RANGE</button><p class="seasonDateStatus" role="status"></p></div>';
-   modal.querySelectorAll('[data-filter]').forEach(field=>field.onchange=()=>{if(field.dataset.filter==='team'){autoSeason=mode==='team';filter.opponent='';filter.competition='';}
-   if(field.dataset.filter==='season')autoSeason=false;
+   modal.querySelectorAll('[data-filter]').forEach(field=>field.onchange=()=>{if(field.dataset.filter==='team'){filter={team:'',season:'',competition:'',venue:'',opponent:'',from:'',to:''};}
+   
    filter[field.dataset.filter]=field.value;draw();});modal.querySelector('.seasonWindow').onchange=e=>{window=Number(e.target.value);draw();};const playerField=modal.querySelector('.seasonPlayer');if(playerField)playerField.onchange=e=>{player=e.target.value;draw();};modal.querySelector('.seasonApplyDates').onclick=()=>{const from=modal.querySelector('.seasonFrom').value,to=modal.querySelector('.seasonTo').value,status=modal.querySelector('.seasonDateStatus');if((from&&dateValue(from)==null)||(to&&dateValue(to)==null)){status.textContent='Choose valid dates.';return;}if(from&&to&&dateValue(from)>dateValue(to)){status.textContent='From date must precede the end date.';return;}filter.from=from;filter.to=to;draw();};
    modal.querySelectorAll('[data-season-mode]').forEach(b=>{b.setAttribute('aria-pressed',String(mode===b.dataset.seasonMode));b.onclick=()=>{mode=b.dataset.seasonMode;trend='points';window=mode==='player'?4:5;draw();};});
-   const rows=mode==='player'?playerRows(selected,player):teamRows(selected.filter(({g})=>!g.isLive&&!/^(live|scheduled|in.progress|postponed|cancelled|halftime)$/i.test(g.status||g.gameStatus||'')&&(numeric(g.hs)>0||numeric(g.as)>0))),c=compare(rows,window),keys=mode==='player'?['points','minutes','efg','ts','two','three','ft','threeShare']:['points','allowed','margin',...Object.keys(teamLabels),'efg','ts','two','three','ft','threeShare'];
+   const rows=mode==='player'?playerRows(selected,player):teamRows(selected),c=compare(rows,window),keys=mode==='player'?['points','minutes','efg','ts','two','three','ft','threeShare']:['points','allowed','margin',...Object.keys(teamLabels),'efg','ts','two','three','ft','threeShare'];
    modal.querySelector('.seasonResults').innerHTML='<div class="seasonHeading"><h3><bdi>'+esc(mode==='player'?player||'No player rows':filter.team||'No saved teams')+'</bdi></h3><span>'+rows.length+' '+(mode==='player'?'valid player box-score rows':'filtered games')+' · '+c.dated+' with known dates</span></div>'+(mode==='team'&&rows.length?teamPanel(rows,c,window):'')+'<p class="seasonSample">'+(c.ready?'Two complete '+window+'-record windows available. Each metric also requires complete inputs in both windows.':'Need '+(2*window)+' dated records for a full comparison; available '+c.dated+'. No partial-window change is presented.')+' '+(c.unknownDates?c.unknownDates+' records with unknown dates excluded from recent/previous windows.':'')+'</p><div class="playerScroll"><table class="stats seasonMetrics"><thead><tr><th>Metric</th><th>All filtered</th><th>Last '+window+'</th><th>Previous '+window+'</th><th>Change</th><th>Valid inputs all / last / previous</th></tr></thead><tbody>'+keys.map(key=>'<tr><th>'+labels[key]+'</th><td>'+format(c.all.metrics[key].value,key)+'</td><td>'+format(c.recent.metrics[key].value,key)+'</td><td>'+format(c.previous.metrics[key].value,key)+'</td><td>'+(c.delta[key]==null?'—':(c.delta[key]>0?'+':'')+c.delta[key].toFixed(1)+(['wins','orb','oppEfg','efg','ts','two','three','ft','threeShare'].includes(key)?' pp':''))+'</td><td>'+c.all.metrics[key].n+'/'+rows.length+' · '+c.recent.metrics[key].n+'/'+c.recent.games+' · '+c.previous.metrics[key].n+'/'+c.previous.games+'</td></tr>').join('')+'</tbody></table></div><details class="analysisAdvanced"><summary>Raw totals & calculation method</summary><p>All filtered shooting totals: 2P '+c.all.totals.two.made+'/'+c.all.totals.two.attempts+' · 3P '+c.all.totals.three.made+'/'+c.all.totals.three.attempts+' · FT '+c.all.totals.ft.made+'/'+c.all.totals.ft.attempts+'.</p><p>Rates pool raw makes and attempts, rather than averaging game percentages. eFG = 100 × (2PM + 1.5 × 3PM) / FGA; TS = 100 × PTS / [2 × (FGA + 0.44 × FTA)]. Missing inputs and zero denominators stay —. Team shooting records must reconcile with the score; player shooting records must reconcile with player points.</p><p>Season labels use the source season when supplied; otherwise July–June date grouping. Player identity here is team + recorded name; spelling changes are not silently merged. A recorded player row does not prove playing time. Context filters change the sample and do not establish causation.</p></details><h4>Included records · audit the sample</h4>'+(rows.length?'<div class="playerScroll"><table class="stats seasonGames"><thead><tr><th>Date</th><th>Opponent</th><th>Venue</th><th>PTS</th><th>FGA</th><th>Source record</th></tr></thead><tbody>'+[...rows].reverse().map(r=>'<tr><td>'+esc(r.g.date||'Unknown')+'</td><td><bdi>'+esc(r.g[r.side==='home'?'away':'home'])+'</bdi></td><td>'+r.side+'</td><td>'+(r.points??'—')+'</td><td>'+(r.shots?r.shots.two.attempts+r.shots.three.attempts:'—')+'</td><td><button type="button" class="importBtn seasonOpenGame" data-key="'+esc(r.key)+'">OPEN GAME</button></td></tr>').join('')+'</tbody></table></div>':'<div class="productEmpty"><b>No records match this scope</b><span>Import official games or broaden the filters. Demo previews are explicitly separate.</span></div>')+'<p class="metricNote">Only the games stored in this workspace are covered. Schedule completeness and statistical significance are not inferred.</p>';
    const chart=root.document.createElement('section');chart.className='seasonTrendPanel';chart.innerHTML='<div class="sectionhead"><h4>Game-by-game profile · מגמה לאורך משחקים</h4><label>Metric<select class="seasonTrendMetric">'+(mode==='team'?keys:['points','efg','ts']).map(key=>'<option value="'+key+'"'+(key===trend?' selected':'')+'>'+labels[key]+'</option>').join('')+'</select></label></div><div class="seasonTrendOutput">'+trendHtml(rows,trend)+'</div>';const output=modal.querySelector('.seasonResults');if(mode==='team')output.querySelector('.seasonSample').before(chart);else output.appendChild(chart);chart.querySelector('select').onchange=e=>{trend=e.target.value;chart.querySelector('.seasonTrendOutput').innerHTML=trendHtml(rows,trend);};
    modal.querySelectorAll('.seasonOpenGame').forEach(b=>b.onclick=()=>{onGame?.(b.dataset.key);modal.remove();});
