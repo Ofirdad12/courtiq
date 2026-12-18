@@ -39,11 +39,30 @@ async function setActiveClub(id){
   const available=await clubs();
   const club=available.find(x=>Number(x.id)===Number(id));
   if(!club)throw new Error('You do not have access to that club.');
+  clearGames();
   rememberClub(club.id);
   window.dispatchEvent(new CustomEvent('courtiq:club-changed',{detail:{club}}));
   return club;
 }
+// Keep raw responses only in this tab. Recheck the visible IDs on every sync.
+let currentGames=null;
+function clearGames(){currentGames=null}
 async function loadClubGames(clubId){
+  const token=session()?.access_token;
+  if(!token)throw new Error('Sign in to load the club workspace.');
+  if(currentGames?.token!==token||currentGames.clubId!==clubId){
+    currentGames={token,clubId,rows:new Map(),pending:null};
+  }
+  const state=currentGames;
+  if(!state.pending){
+    state.pending=readGames(clubId,state).finally(()=>{state.pending=null});
+  }
+  const result=await state.pending;
+  if(state!==currentGames||session()?.access_token!==token)throw new Error('Session changed. Please reload.');
+  // Consumers enrich and mutate game objects, so never return cached references.
+  return typeof structuredClone==='function'?structuredClone(result):JSON.parse(JSON.stringify(result));
+}
+async function readGames(clubId,state){
   const scope='&club_id=eq.'+Number(clubId);
   const ids=[];
   const pageSize=250;
@@ -53,19 +72,29 @@ async function loadClubGames(clubId){
     if(page.length<pageSize)break;
   }
   const orderedIds=[...new Set(ids)];
-  const rows=new Map();
-  for(let start=0;start<orderedIds.length;start+=10){
-    const batch=orderedIds.slice(start,start+10);
-    const result=await request('/rest/v1/games?select=id,external_id,provider,competition,game_date,home_team,away_team,payload,created_at,club_id'+scope+'&id=in.('+batch.join(',')+')');
-    for(const row of result)rows.set(row.id,row);
+  const now=Date.now();
+  const visible=new Set(orderedIds);
+  const rows=state.rows;
+  for(const [id,entry] of rows){
+    if(!visible.has(id)||entry.expires<=now)rows.delete(id);
   }
-  return orderedIds.map(id=>rows.get(id)).filter(Boolean);
+  const missing=orderedIds.filter(id=>!rows.has(id));
+  for(let start=0;start<missing.length;start+=10){
+    if(state!==currentGames||session()?.access_token!==state.token)throw new Error('Session changed. Please reload.');
+    const batch=missing.slice(start,start+10);
+    const result=await request('/rest/v1/games?select=id,external_id,provider,competition,game_date,home_team,away_team,payload,created_at,club_id'+scope+'&id=in.('+batch.join(',')+')');
+    for(const row of result)rows.set(row.id,{row,expires:Date.now()+30000});
+  }
+  return orderedIds.map(id=>rows.get(id)?.row).filter(Boolean);
+}
+function loadPlayers(club){
+  return request('/rest/v1/club_players?select=season,roster_status,players(id,name,position,nationality,source_url,analysis)&club_id=eq.'+Number(club.id)+'&season=eq.'+encodeURIComponent(club.season));
 }
 async function workspace(){
   const {club,clubs:available}=await resolveClub();
   const [games,clubPlayers]=await Promise.all([
     loadClubGames(club.id),
-    request('/rest/v1/club_players?select=season,roster_status,players(id,name,position,nationality,source_url,analysis)&club_id=eq.'+Number(club.id)+'&season=eq.'+encodeURIComponent(club.season))
+    loadPlayers(club)
   ]);
   for(const row of games||[]){
     const ui=row.payload?.ui;
@@ -80,10 +109,11 @@ async function importOfficialGame(url,clubId=null){
   const chosen=clubId?Number(clubId):Number((await resolveClub()).club.id);
   if(!chosen)throw new Error('Select a club before importing a game.');
   const body=await request('/functions/v1/import-ibba-game',{method:'POST',body:JSON.stringify({url,club_id:chosen})});
+  clearGames();
   return {...body,club_id:chosen};
 }
 async function playerIntelligence(){
-  const w=await workspace(),rows=w.clubPlayers||[],ids=rows.map(r=>r.players?.id).filter(Boolean);
+  const {club}=await resolveClub(),rows=await loadPlayers(club),ids=rows.map(r=>r.players?.id).filter(Boolean);
   if(!ids.length)return [];
   const samples=await request('/rest/v1/player_samples?select=id,player_id,season,competition,club_name,phase,games,minutes,raw_stats,published_summary,source_label,source_url,source_note,verified&player_id=in.('+ids.join(',')+')&order=season.desc');
   const byPlayer=new Map();
@@ -91,7 +121,7 @@ async function playerIntelligence(){
   return rows.map(row=>({...row,samples:byPlayer.get(row.players?.id)||[]}));
 }
 async function comparisonPlayers(){
-  const w=await workspace();
+  const w=await resolveClub();
   const rows=await request('/rest/v1/game_player_stats?select=id,game_id,player_id,provider,season,competition,team_name,opponent_name,side,player_name,jersey_number,starter,minutes,stats,calculated,source_url,verified,created_at&verified=eq.true&order=created_at.desc');
   const byPlayer=new Map();for(const row of rows||[]){if(!byPlayer.has(row.player_id))byPlayer.set(row.player_id,[]);byPlayer.get(row.player_id).push(row)}
   return {club:w.club,rows:rows||[],byPlayer};
@@ -112,8 +142,8 @@ async function productHealth(){
 function install(){
   const d=window.CourtIQData;if(!d||d.__multiClubV213)return false;
   const oldSignOut=d.signOut;
-  Object.assign(d,{clubs,activeClubId,setActiveClub,workspace,importOfficialGame,playerIntelligence,comparisonPlayers,productHealth});
-  d.signOut=()=>{rememberClub(null);return oldSignOut?.()};
+  Object.assign(d,{clearGames,clubs,activeClubId,setActiveClub,workspace,importOfficialGame,playerIntelligence,comparisonPlayers,productHealth});
+  d.signOut=()=>{clearGames();rememberClub(null);return oldSignOut?.()};
   d.__multiClubV213=true;
   return true;
 }
