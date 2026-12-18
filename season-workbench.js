@@ -127,37 +127,66 @@
    oppEfg:metric(rate(oppSum(s=>s.two.made+1.5*s.three.made),oppSum(s=>s.two.attempts+s.three.attempts)),oppShots.length)
   };
  }
+ function minutesPlayed(value){
+  const time=String(value??'').trim().match(/^(\d+):([0-5]\d)$/);
+  return time?Number(time[1])+Number(time[2])/60:numeric(value);
+ }
+ function appearances(g,side){
+  const rows=root.CourtIQPlayerScan?.analyze(g,side,0)?.rows||[];
+  return rows.flatMap(p=>{
+   const raw=g.players[side][p.index];
+   if(raw.dnp===true||raw.played===false||/^(DNP|DND|inactive|did not play)/i.test(String(raw.status||raw.minutes||'').trim()))return [];
+   const minutes=minutesPlayed(raw.minutes);
+   const active=['points','two_pa','three_pa','fta','oreb','dreb','rebounds','reb','ast','tov','stl','blk','pf'].some(k=>numeric(raw[k])>0);
+   if(!(minutes>0||active||raw.played===true))return [];
+   return [{...raw,...p,minutes:minutes>0?minutes:null}];
+  });
+ }
+ function statValue(r,key){
+  if(key==='rebounds'&&missing(r?.rebounds)){
+   const o=numeric(r?.oreb),d=numeric(r?.dreb);
+   return numeric(r?.reb)??(o!=null&&d!=null?o+d:null);
+  }
+  return numeric(r?.[key]);
+ }
+ function rollup(list,key){
+  let sum=0,n=0;
+  for(const row of list){
+   const value=statValue(row,key);
+   if(value!=null){sum+=value;n++;}
+  }
+  return {sum,n,mean:n?sum/n:null};
+ }
+ function displayStat(list,key,average=true){
+  const {sum,n,mean}=rollup(list,key);
+  if(!n)return '—';
+  const value=average?mean.toFixed(1):key==='minutes'?sum.toFixed(1):sum;
+  return value+(n<list.length?' ('+n+'/'+list.length+')':'');
+ }
+ function shotLine(list,type){
+  const made=rollup(list,type+'M'),attempts=rollup(list,type+'A');
+  const pct=attempts.sum>0?(100*made.sum/attempts.sum).toFixed(1)+'%':'—';
+  return [displayStat(list,type+'M'),displayStat(list,type+'A'),pct];
+ }
  function consolidated(rows){
   const groups=new Map(),roster=new Map();
   for(const r of rows){
    const key=JSON.stringify([r.season,r.g.comp||'—']);
    if(!groups.has(key))groups.set(key,[]);
    groups.get(key).push(r);
-   for(const p of root.CourtIQPlayerScan?.analyze(r.g,r.side,0)?.rows||[]){
+   for(const p of appearances(r.g,r.side)){
     if(!roster.has(p.name))roster.set(p.name,[]);
-    roster.get(p.name).push({...r.g.players[r.side][p.index],...p});
+    roster.get(p.name).push({...p,fgM:p.two_pm+p.three_pm,fgA:p.two_pa+p.three_pa,twoM:p.two_pm,twoA:p.two_pa,threeM:p.three_pm,threeA:p.three_pa,ftM:p.ftm,ftA:p.fta});
    }
   }
-  const table=(headers,body)=>'<div class="playerScroll" dir="ltr"><table class="stats seasonGames"><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+body.map(row=>'<tr>'+row.map(v=>'<td><bdi>'+esc(v)+'</bdi></td>').join('')+'</tr>').join('')+'</tbody></table></div>';
+  const table=(headers,body)=>'<div class="playerScroll cqAverages" dir="ltr" tabindex="0"><table class="stats seasonGames"><thead><tr>'+headers.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr></thead><tbody>'+body.map(row=>'<tr>'+row.map(v=>'<td><bdi>'+esc(v)+'</bdi></td>').join('')+'</tr>').join('')+'</tbody></table></div>';
   const splits=[...groups].map(([key,group])=>{
    const m=aggregate(group).metrics;
    return [...JSON.parse(key),group.length,...['points','allowed','margin','ortg','drtg','net','pace'].map(k=>format(m[k].value,k))];
   });
-  function total(list,key){
-   const values=list.map(r=>{
-    if(key==='rebounds'&&missing(r?.rebounds)){
-     const o=numeric(r?.oreb),d=numeric(r?.dreb);
-     return numeric(r?.reb)??(o!=null&&d!=null?o+d:null);
-    }
-    return numeric(r?.[key]);
-   }).filter(v=>v!=null);
-   if(!values.length)return '—';
-   const sum=values.reduce((a,b)=>a+b,0);
-   return (key==='minutes'?sum.toFixed(1):sum)+(values.length<list.length?' ('+values.length+'/'+list.length+')':'');
-  }
   const fields=['oreb','dreb','rebounds','ast','tov','stl','blk','pf'];
   const titles=['ORB','DRB','REB','AST','TOV','STL','BLK','PF'];
-  const totals=[false,true].map(opponent=>{
+  const teams=[false,true].map(opponent=>{
    const list=rows.map(r=>{
     const side=opponent?(r.side==='home'?'away':'home'):r.side;
     const raw={...r.g.raw?.[side],points:opponent?r.allowed:r.points};
@@ -169,15 +198,31 @@
     for(const k of ['two','three','ft']){
      raw[k+'M']=shots?.[k].made;raw[k+'A']=shots?.[k].attempts;
     }
+    if(shots){raw.fgM=raw.twoM+raw.threeM;raw.fgA=raw.twoA+raw.threeA;}
     return raw;
    });
-   return [opponent?'יריבות':'קבוצה',...['points','twoM','twoA','threeM','threeA','ftM','ftA',...fields].map(k=>total(list,k))];
+   return [opponent?'יריבות':'קבוצה',list];
   });
-  const players=[...roster].map(([name,list])=>[name,list.length,...['minutes','points',...fields].map(k=>total(list,k))]).sort((a,b)=>Number(b[3])-Number(a[3]));
-  return '<h4>כל המסגרות והעונות בבחירה</h4>'+table(['עונה','מפעל','GP','PPG','Opp PPG','+/−','ORtg','DRtg','Net','Pace'],splits)+
-   '<h4>סיכום מצטבר מול היריבות</h4>'+table(['צד','PTS','2PM','2PA','3PM','3PA','FTM','FTA',...titles],totals)+
-   '<p class="metricNote">בסוגריים מופיע מספר הרשומות עם נתון זמין מתוך הסך הכולל. מקף מציין נתון חסר.</p>'+
-   (players.length?'<details class="analysisAdvanced"><summary>סגל הקבוצה · נתונים מצטברים לפי שם ('+players.length+')</summary><p>הסיכום מבוסס על שורות שחקנים עם נתוני קליעה תקינים. מספר הרשומות אינו מעיד בהכרח על דקות משחק.</p>'+table(['שם','רשומות','MIN','PTS',...titles],players)+'</details>':'');
+  const basics=['points','rebounds','ast','tov','stl','blk','oreb','dreb','pf'];
+  const short=['PTS','REB','AST','TOV','STL','BLK','ORB','DRB','PF'];
+  const box=teams.map(([name,list])=>[name,list.length,...basics.map(k=>displayStat(list,k))]);
+  const shooting=teams.map(([name,list])=>[name,...['fg','two','three','ft'].flatMap(k=>shotLine(list,k))]);
+  const totals=teams.map(([name,list])=>[name,...['points','twoM','twoA','threeM','threeA','ftM','ftA',...fields].map(k=>displayStat(list,k,false))]);
+  const ordered=[...roster].sort((a,b)=>rollup(b[1],'points').mean-rollup(a[1],'points').mean||a[0].localeCompare(b[0]));
+  const players=ordered.map(([name,list])=>[name,list.length,...['minutes',...basics].map(k=>displayStat(list,k)),
+   ...['fg','two','three','ft'].map(k=>shotLine(list,k)[2])]);
+  const playerTotals=ordered.map(([name,list])=>[name,list.length,...['minutes',...basics].map(k=>displayStat(list,k,false))]);
+  const fold=(label,body)=>'<details class="analysisAdvanced" style="margin:10px 0"><summary style="cursor:pointer;padding:8px 0">'+label+'</summary>'+body+'</details>';
+  return '<h4>ממוצעים למשחק · קבוצה מול יריבות</h4>'+
+   table(['צד','GP',...short],box)+
+   '<h4>קליעה למשחק</h4>'+table(['צד','FGM','FGA','FG%','2PM','2PA','2P%','3PM','3PA','3P%','FTM','FTA','FT%'],shooting)+
+   '<p class="metricNote">אחוזי הקליעה מחושבים מסך הקליעות והניסיונות. בסוגריים מוצג מספר המשחקים עם נתון זמין מתוך כלל המשחקים. מקף מציין שאין נתון לחישוב.</p>'+
+   (players.length?'<h4>ממוצעים להופעה · סגל הקבוצה ('+players.length+')</h4>'+
+    table(['שם','GP','MIN',...short,'FG%','2P%','3P%','FT%'],players)+
+    '<p class="metricNote">הסגל ממוין לפי נקודות להופעה. נספרות שורות קליעה תקינות עם דקות, פעילות או סימון השתתפות. אם נרשמה פעילות ללא דקות חיוביות, ההופעה נספרת וממוצע הדקות מחושב בלעדיה.</p>':'')+
+   fold('סכומים מצטברים · קבוצה וסגל',table(['צד','PTS','2PM','2PA','3PM','3PA','FTM','FTA',...titles],totals)+
+    (playerTotals.length?table(['שם','GP','MIN',...short],playerTotals):''))+
+   fold('ממוצעים לפי עונה ומפעל',table(['עונה','מפעל','GP','PPG','Opp PPG','+/−','ORtg','DRtg','Net','Pace'],splits));
  }
  function teamPanel(rows,c,size){
   const record=list=>list.filter(r=>r.margin>0).length+'–'+list.filter(r=>r.margin<0).length;
@@ -187,22 +232,30 @@
    if(!groups.has(month))groups.set(month,[]);
    groups.get(month).push(row);
   }
-  const keys=['margin','ortg','drtg','net','pace','efg','oppEfg'];
-  const cards=[['ניצחונות–הפסדים',record(rows)],['הפרש למשחק',format(c.all.metrics.margin.value)],['Net Rating',format(c.all.metrics.net.value)],['משחקים עם יעילות',c.all.metrics.net.n+' / '+rows.length]];
+  const keys=['points','allowed','margin','ortg','drtg','net','pace','efg','oppEfg'];
+  const cards=[['ניצחונות–הפסדים',record(rows)],['נקודות למשחק',format(c.all.metrics.points.value)],['ספיגה למשחק',format(c.all.metrics.allowed.value)],['הפרש למשחק',format(c.all.metrics.margin.value)],['Net Rating',format(c.all.metrics.net.value)],['משחקים עם יעילות',c.all.metrics.net.n+' / '+rows.length]];
   const delta=c.delta;
   const change=v=>(v>0?'+':'')+v.toFixed(1);
   return `<section dir="rtl" style="margin:16px 0">
+   <style>
+    .seasonWorkbench .cqAverages{overflow-x:auto;max-width:100%;margin:8px 0 16px}
+    .seasonWorkbench .cqAverages table.stats{width:100%;min-width:max-content;font-variant-numeric:tabular-nums}
+    .seasonWorkbench .cqAverages :is(td,th){padding:10px 12px;white-space:nowrap;text-align:center}
+    .seasonWorkbench .cqAverages tr>:first-child{position:sticky;left:0;background:#11243b;color:#f2f8ff;z-index:1;text-align:start;font-weight:700;max-width:36vw;white-space:normal}
+    .seasonWorkbench .cqAverages tbody tr:nth-child(even){background:rgba(128,158,210,.08)}
+    .seasonWorkbench .cqAverages tbody tr:hover{background:rgba(102,228,205,.12)}
+   </style>
    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:10px">${cards.map(([k,v])=>`<div style="background:#11243b;color:#d2e1f2;border:1px solid #31506b;padding:13px;border-radius:12px">${k}<strong dir="ltr" style="display:block;font-size:24px;color:#66e4cd;text-align:right">${v}</strong></div>`).join('')}</div>
    ${delta.net==null?'':`<p>ב־${size} המשחקים האחרונים לעומת ${size} הקודמים, השינוי ב־Net Rating הוא <bdi dir="ltr">${change(delta.net)}</bdi> ל־100 פוזשנים. השינוי בהתקפה <bdi dir="ltr">${change(delta.ortg)}</bdi> ובספיגה <bdi dir="ltr">${change(delta.drtg)}</bdi>. ירידה בספיגה משקפת שיפור בהגנה.</p>`}
-   ${consolidated(rows)}<h4>מגמה חודשית</h4><div class="playerScroll" dir="ltr"><table class="stats seasonGames"><thead><tr><th>חודש</th><th>GP</th><th>W–L</th>${keys.map(k=>'<th>'+labels[k]+'</th>').join('')}<th>GP · ORtg</th></tr></thead><tbody>
+   ${consolidated(rows)}<details class="analysisAdvanced" style="margin:10px 0"><summary style="cursor:pointer;padding:8px 0">מגמה חודשית</summary><div class="playerScroll" dir="ltr"><table class="stats seasonGames"><thead><tr><th>חודש</th><th>GP</th><th>W–L</th>${keys.map(k=>'<th>'+labels[k]+'</th>').join('')}<th>GP · ORtg</th></tr></thead><tbody>
    ${[...groups].map(([month,list])=>{const m=aggregate(list).metrics;return `<tr><th>${month}</th><td>${list.length}</td><td>${record(list)}</td>${keys.map(k=>'<td>'+format(m[k].value,k)+'</td>').join('')}<td>${m.net.n}</td></tr>`;}).join('')}
    </tbody></table></div>
-   <p class="metricNote">המאזן כולל רק תוצאות מוכרעות שנשמרו. היעילות מחושבת לפי סך הנקודות ל־100 פוזשנים משוערים של כל צד בנפרד. הקצב משותף לשתי הקבוצות ומותאם להארכות. הוא מוצג רק כשיש נתוני רבעים ובסיס זמן אחיד של 40 או 48 דקות. מקף מציין שאין מספיק נתונים.</p>
-  </section>`;
+   </details><details class="analysisAdvanced"><summary>איך מחושבים המדדים?</summary><p class="metricNote">המאזן כולל רק תוצאות מוכרעות שנשמרו. היעילות מחושבת לפי סך הנקודות ל־100 פוזשנים משוערים של כל צד בנפרד. הקצב משותף לשתי הקבוצות ומותאם להארכות. הוא מוצג רק כשיש נתוני רבעים ובסיס זמן אחיד של 40 או 48 דקות. מקף מציין שאין מספיק נתונים.</p>
+  </details></section>`;
  }
  function teamRows(entries){return entries.map(e=>{const {g,side}=e,points=numeric(side==='home'?g.hs:g.as),allowed=numeric(side==='home'?g.as:g.hs);let shots=null;try{shots=root.CourtIQDecisionLab?.baseline(g,side)?.shots||null;}catch(_){}let oppShots=null;try{oppShots=root.CourtIQDecisionLab.baseline(g,side==='home'?'away':'home').shots;}catch{}
   return {...e,points,allowed,oppShots,advanced:advanced(g,side,points,allowed),margin:points!=null&&allowed!=null?points-allowed:null,shots,minutes:null};});}
- function playerRows(entries,name){const rows=[];for(const e of entries){const p=root.CourtIQPlayerScan?.analyze(e.g,e.side,0).rows.find(p=>p.name===name);if(!p)continue;const original=e.g.players[e.side][p.index];rows.push({...e,points:p.points,minutes:numeric(original.minutes),shots:{two:{made:p.two_pm,attempts:p.two_pa},three:{made:p.three_pm,attempts:p.three_pa},ft:{made:p.ftm,attempts:p.fta}}});}return rows;}
+ function playerRows(entries,name){const rows=[];for(const e of entries){const p=appearances(e.g,e.side).find(p=>p.name===name);if(!p)continue;rows.push({...e,points:p.points,minutes:p.minutes,shots:{two:{made:p.two_pm,attempts:p.two_pa},three:{made:p.three_pm,attempts:p.three_pa},ft:{made:p.ftm,attempts:p.fta}}});}return rows;}
  function aggregate(rows){
   const avg=key=>{const values=rows.map(r=>r[key]).filter(v=>v!=null);return {value:values.length?values.reduce((a,b)=>a+b,0)/values.length:null,n:values.length};};
   const shooting=rows.filter(r=>r.shots),totals={two:{made:0,attempts:0},three:{made:0,attempts:0},ft:{made:0,attempts:0}};
@@ -216,7 +269,7 @@
   const a=aggregate(recent),b=aggregate(previous),delta={};for(const key of Object.keys(a.metrics))delta[key]=ready&&a.metrics[key].n===window&&b.metrics[key].n===window&&a.metrics[key].value!=null&&b.metrics[key].value!=null?a.metrics[key].value-b.metrics[key].value:null;
   return {all:aggregate(rows),recent:a,previous:b,ready,delta,dated:dated.length,unknownDates:rows.length-dated.length};
  }
- const labels={...teamLabels,points:'Points / game',allowed:'Allowed / game',margin:'Margin / game',minutes:'Minutes / recorded row',efg:'eFG%',ts:'TS%',two:'2P%',three:'3P%',ft:'FT%',threeShare:'3PA / FGA'};
+ const labels={...teamLabels,points:'Points / game',allowed:'Allowed / game',margin:'Margin / game',minutes:'Minutes / appearance',efg:'eFG%',ts:'TS%',two:'2P%',three:'3P%',ft:'FT%',threeShare:'3PA / FGA'};
  const format=(v,key)=>v==null?'—':v.toFixed(1)+(['wins','orb','oppEfg','efg','ts','two','three','ft','threeShare'].includes(key)?'%':'');
  function trendHtml(rows,key='points'){
   const dated=rows.filter(r=>r.date!=null),values=dated.map(r=>aggregate([r]).metrics[key].value),known=values.filter(v=>v!=null);if(!known.length)return '<p class="metricNote">No dated records with valid '+labels[key]+' inputs for a trend chart.</p>';
@@ -259,15 +312,15 @@
      controls.querySelectorAll('[data-unlink]').forEach(btn=>btn.onclick=()=>{links.delete(btn.dataset.unlink);save();});
     }
    }
-   const selected=select(data,filter).filter(({g})=>!g.isLive&&!/^(live|scheduled|in.progress|postponed|cancelled|halftime)$/i.test(g.status||g.gameStatus||'')&&(numeric(g.hs)>0||numeric(g.as)>0)),names=[...new Set(selected.flatMap(e=>(root.CourtIQPlayerScan?.analyze(e.g,e.side,0).rows||[]).map(p=>p.name)))].sort();if(!names.includes(player))player=names[0]||'';
+   const selected=select(data,filter).filter(({g})=>!g.isLive&&!/^(live|scheduled|in.progress|postponed|cancelled|halftime)$/i.test(g.status||g.gameStatus||'')&&(numeric(g.hs)>0||numeric(g.as)>0)),names=[...new Set(selected.flatMap(e=>appearances(e.g,e.side).map(p=>p.name)))].sort();if(!names.includes(player))player=names[0]||'';
    modal.querySelector('.seasonFilters').innerHTML='<label>Team<select data-filter="team">'+teams.map(t=>'<option'+(t===filter.team?' selected':'')+'>'+esc(t)+'</option>').join('')+'</select></label><label>Competition<select data-filter="competition">'+options(competitions,filter.competition)+'</select></label><label>Season<select data-filter="season">'+options(seasons,filter.season)+'</select></label><label>Venue<select data-filter="venue"><option value="">All</option><option value="home"'+(filter.venue==='home'?' selected':'')+'>Home</option><option value="away"'+(filter.venue==='away'?' selected':'')+'>Away</option></select></label><label>Opponent<select data-filter="opponent">'+options(opponents,filter.opponent)+'</select></label><label>Comparison window<select class="seasonWindow">'+[3,4,5,10].map(n=>'<option value="'+n+'"'+(window===n?' selected':'')+'>Last '+n+' vs previous '+n+'</option>').join('')+'</select></label>'+(mode==='player'?'<label>Player<select class="seasonPlayer">'+names.map(n=>'<option'+(n===player?' selected':'')+'>'+esc(n)+'</option>').join('')+'</select></label>':'')+'<label>From date<input type="date" class="seasonFrom" value="'+esc(filter.from)+'"></label><label>To date<input type="date" class="seasonTo" value="'+esc(filter.to)+'"></label><div class="seasonDateApply"><button type="button" class="importBtn seasonApplyDates">APPLY DATE RANGE</button><p class="seasonDateStatus" role="status"></p></div>';
    modal.querySelectorAll('[data-filter]').forEach(field=>field.onchange=()=>{if(field.dataset.filter==='team'){filter={team:'',season:'',competition:'',venue:'',opponent:'',from:'',to:''};}
    
    filter[field.dataset.filter]=field.value;draw();});modal.querySelector('.seasonWindow').onchange=e=>{window=Number(e.target.value);draw();};const playerField=modal.querySelector('.seasonPlayer');if(playerField)playerField.onchange=e=>{player=e.target.value;draw();};modal.querySelector('.seasonApplyDates').onclick=()=>{const from=modal.querySelector('.seasonFrom').value,to=modal.querySelector('.seasonTo').value,status=modal.querySelector('.seasonDateStatus');if((from&&dateValue(from)==null)||(to&&dateValue(to)==null)){status.textContent='Choose valid dates.';return;}if(from&&to&&dateValue(from)>dateValue(to)){status.textContent='From date must precede the end date.';return;}filter.from=from;filter.to=to;draw();};
    modal.querySelectorAll('[data-season-mode]').forEach(b=>{b.setAttribute('aria-pressed',String(mode===b.dataset.seasonMode));b.onclick=()=>{mode=b.dataset.seasonMode;trend='points';window=mode==='player'?4:5;draw();};});
    const rows=mode==='player'?playerRows(selected,player):teamRows(selected),c=compare(rows,window),keys=mode==='player'?['points','minutes','efg','ts','two','three','ft','threeShare']:['points','allowed','margin',...Object.keys(teamLabels),'efg','ts','two','three','ft','threeShare'];
-   modal.querySelector('.seasonResults').innerHTML='<div class="seasonHeading"><h3><bdi>'+esc(mode==='player'?player||'No player rows':filter.team||'No saved teams')+'</bdi></h3><span>'+rows.length+' '+(mode==='player'?'valid player box-score rows':'filtered games')+' · '+c.dated+' with known dates</span></div>'+(mode==='team'&&rows.length?teamPanel(rows,c,window):'')+'<p class="seasonSample">'+(c.ready?'Two complete '+window+'-record windows available. Each metric also requires complete inputs in both windows.':'Need '+(2*window)+' dated records for a full comparison; available '+c.dated+'. No partial-window change is presented.')+' '+(c.unknownDates?c.unknownDates+' records with unknown dates excluded from recent/previous windows.':'')+'</p><div class="playerScroll"><table class="stats seasonMetrics"><thead><tr><th>Metric</th><th>All filtered</th><th>Last '+window+'</th><th>Previous '+window+'</th><th>Change</th><th>Valid inputs all / last / previous</th></tr></thead><tbody>'+keys.map(key=>'<tr><th>'+labels[key]+'</th><td>'+format(c.all.metrics[key].value,key)+'</td><td>'+format(c.recent.metrics[key].value,key)+'</td><td>'+format(c.previous.metrics[key].value,key)+'</td><td>'+(c.delta[key]==null?'—':(c.delta[key]>0?'+':'')+c.delta[key].toFixed(1)+(['wins','orb','oppEfg','efg','ts','two','three','ft','threeShare'].includes(key)?' pp':''))+'</td><td>'+c.all.metrics[key].n+'/'+rows.length+' · '+c.recent.metrics[key].n+'/'+c.recent.games+' · '+c.previous.metrics[key].n+'/'+c.previous.games+'</td></tr>').join('')+'</tbody></table></div><details class="analysisAdvanced"><summary>Raw totals & calculation method</summary><p>All filtered shooting totals: 2P '+c.all.totals.two.made+'/'+c.all.totals.two.attempts+' · 3P '+c.all.totals.three.made+'/'+c.all.totals.three.attempts+' · FT '+c.all.totals.ft.made+'/'+c.all.totals.ft.attempts+'.</p><p>Rates pool raw makes and attempts, rather than averaging game percentages. eFG = 100 × (2PM + 1.5 × 3PM) / FGA; TS = 100 × PTS / [2 × (FGA + 0.44 × FTA)]. Missing inputs and zero denominators stay —. Team shooting records must reconcile with the score; player shooting records must reconcile with player points.</p><p>Season labels use the source season when supplied; otherwise July–June date grouping. Player identity here is team + recorded name; spelling changes are not silently merged. A recorded player row does not prove playing time. Context filters change the sample and do not establish causation.</p></details><h4>Included records · audit the sample</h4>'+(rows.length?'<div class="playerScroll"><table class="stats seasonGames"><thead><tr><th>Date</th><th>Opponent</th><th>Venue</th><th>PTS</th><th>FGA</th><th>Source record</th></tr></thead><tbody>'+[...rows].reverse().map(r=>'<tr><td>'+esc(r.g.date||'Unknown')+'</td><td><bdi>'+esc(r.g[r.side==='home'?'away':'home'])+'</bdi></td><td>'+r.side+'</td><td>'+(r.points??'—')+'</td><td>'+(r.shots?r.shots.two.attempts+r.shots.three.attempts:'—')+'</td><td><button type="button" class="importBtn seasonOpenGame" data-key="'+esc(r.key)+'">OPEN GAME</button></td></tr>').join('')+'</tbody></table></div>':'<div class="productEmpty"><b>No records match this scope</b><span>Import official games or broaden the filters. Demo previews are explicitly separate.</span></div>')+'<p class="metricNote">Only the games stored in this workspace are covered. Schedule completeness and statistical significance are not inferred.</p>';
-   const chart=root.document.createElement('section');chart.className='seasonTrendPanel';chart.innerHTML='<div class="sectionhead"><h4>Game-by-game profile · מגמה לאורך משחקים</h4><label>Metric<select class="seasonTrendMetric">'+(mode==='team'?keys:['points','efg','ts']).map(key=>'<option value="'+key+'"'+(key===trend?' selected':'')+'>'+labels[key]+'</option>').join('')+'</select></label></div><div class="seasonTrendOutput">'+trendHtml(rows,trend)+'</div>';const output=modal.querySelector('.seasonResults');if(mode==='team')output.querySelector('.seasonSample').before(chart);else output.appendChild(chart);chart.querySelector('select').onchange=e=>{trend=e.target.value;chart.querySelector('.seasonTrendOutput').innerHTML=trendHtml(rows,trend);};
+   modal.querySelector('.seasonResults').innerHTML='<div class="seasonHeading"><h3><bdi>'+esc(mode==='player'?player||'No player rows':filter.team||'No saved teams')+'</bdi></h3><span>'+rows.length+' '+(mode==='player'?'recorded appearances':'filtered games')+' · '+c.dated+' with known dates</span></div>'+(mode==='team'&&rows.length?teamPanel(rows,c,window):'')+'<h4 dir="rtl">השוואה בין תקופות</h4><p class="seasonSample">'+(c.ready?'Two complete '+window+'-record windows available. Each metric also requires complete inputs in both windows.':'Need '+(2*window)+' dated records for a full comparison; available '+c.dated+'. No partial-window change is presented.')+' '+(c.unknownDates?c.unknownDates+' records with unknown dates excluded from recent/previous windows.':'')+'</p><div class="playerScroll"><table class="stats seasonMetrics"><thead><tr><th>Metric</th><th>All filtered</th><th>Last '+window+'</th><th>Previous '+window+'</th><th>Change</th><th>Valid inputs all / last / previous</th></tr></thead><tbody>'+keys.map(key=>'<tr><th>'+labels[key]+'</th><td>'+format(c.all.metrics[key].value,key)+'</td><td>'+format(c.recent.metrics[key].value,key)+'</td><td>'+format(c.previous.metrics[key].value,key)+'</td><td>'+(c.delta[key]==null?'—':(c.delta[key]>0?'+':'')+c.delta[key].toFixed(1)+(['wins','orb','oppEfg','efg','ts','two','three','ft','threeShare'].includes(key)?' pp':''))+'</td><td>'+c.all.metrics[key].n+'/'+rows.length+' · '+c.recent.metrics[key].n+'/'+c.recent.games+' · '+c.previous.metrics[key].n+'/'+c.previous.games+'</td></tr>').join('')+'</tbody></table></div><details class="analysisAdvanced"><summary>Raw totals & calculation method</summary><p>All filtered shooting totals: 2P '+c.all.totals.two.made+'/'+c.all.totals.two.attempts+' · 3P '+c.all.totals.three.made+'/'+c.all.totals.three.attempts+' · FT '+c.all.totals.ft.made+'/'+c.all.totals.ft.attempts+'.</p><p>Rates pool raw makes and attempts, rather than averaging game percentages. eFG = 100 × (2PM + 1.5 × 3PM) / FGA; TS = 100 × PTS / [2 × (FGA + 0.44 × FTA)]. Missing inputs and zero denominators stay —. Team shooting records must reconcile with the score; player shooting records must reconcile with player points.</p><p>Season labels use the source season when supplied; otherwise July–June date grouping. Player identity here is team + recorded name; spelling changes are not silently merged. Only appearances with minutes, participation or recorded activity are included. Context filters change the sample and do not establish causation.</p></details><h4>משחקים שנכללו בחישוב</h4>'+(rows.length?'<div class="playerScroll"><table class="stats seasonGames"><thead><tr><th>Date</th><th>Opponent</th><th>Venue</th><th>PTS</th><th>FGA</th><th>Source record</th></tr></thead><tbody>'+[...rows].reverse().map(r=>'<tr><td>'+esc(r.g.date||'Unknown')+'</td><td><bdi>'+esc(r.g[r.side==='home'?'away':'home'])+'</bdi></td><td>'+r.side+'</td><td>'+(r.points??'—')+'</td><td>'+(r.shots?r.shots.two.attempts+r.shots.three.attempts:'—')+'</td><td><button type="button" class="importBtn seasonOpenGame" data-key="'+esc(r.key)+'">OPEN GAME</button></td></tr>').join('')+'</tbody></table></div>':'<div class="productEmpty"><b>No records match this scope</b><span>Import official games or broaden the filters. Demo previews are explicitly separate.</span></div>')+'<p class="metricNote">Only the games stored in this workspace are covered. Schedule completeness and statistical significance are not inferred.</p>';
+   const chart=root.document.createElement('section');chart.className='seasonTrendPanel';chart.innerHTML='<div class="sectionhead"><h4>Game-by-game profile · מגמה לאורך משחקים</h4><label>Metric<select class="seasonTrendMetric">'+(mode==='team'?keys:['points','efg','ts']).map(key=>'<option value="'+key+'"'+(key===trend?' selected':'')+'>'+labels[key]+'</option>').join('')+'</select></label></div><div class="seasonTrendOutput">'+trendHtml(rows,trend)+'</div>';const output=modal.querySelector('.seasonResults');if(mode==='team')output.querySelector('h4[dir="rtl"]').before(chart);else output.appendChild(chart);chart.querySelector('select').onchange=e=>{trend=e.target.value;chart.querySelector('.seasonTrendOutput').innerHTML=trendHtml(rows,trend);};
    modal.querySelectorAll('.seasonOpenGame').forEach(b=>b.onclick=()=>{onGame?.(b.dataset.key);modal.remove();});
   };
   modal.querySelector('.modalX').onclick=()=>modal.remove();modal.onclick=e=>{if(e.target===modal)modal.remove();};draw();return {modal,draw};
