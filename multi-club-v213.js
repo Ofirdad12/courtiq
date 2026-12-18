@@ -44,9 +44,9 @@ async function setActiveClub(id){
   window.dispatchEvent(new CustomEvent('courtiq:club-changed',{detail:{club}}));
   return club;
 }
-// Keep raw responses only in this tab. Recheck the visible IDs on every sync.
+// Recheck access and revisions before every reuse, even across reloads.
 let currentGames=null;
-function clearGames(){currentGames=null}
+function clearGames(){currentGames=null;pruneSnapshots()}
 async function loadClubGames(clubId){
   const token=session()?.access_token;
   if(!token)throw new Error('Sign in to load the club workspace.');
@@ -60,32 +60,93 @@ async function loadClubGames(clubId){
   const result=await state.pending;
   if(state!==currentGames||session()?.access_token!==token)throw new Error('Session changed. Please reload.');
   // Consumers enrich and mutate game objects, so never return cached references.
-  return typeof structuredClone==='function'?structuredClone(result):JSON.parse(JSON.stringify(result));
+  const copy=value=>typeof structuredClone==='function'?structuredClone(value):JSON.parse(JSON.stringify(value));
+  return result.map(item=>{
+    const {revision,shared_plays,...row}=copy(item);
+    if(shared_plays)row.payload.play_by_play=copy(row.payload.ui.playByPlay);
+    return row;
+  });
+}
+// A tab reload may reuse encrypted snapshots only after a fresh RLS-filtered manifest.
+const syncPrefix='courtiq.sync.v1.';
+function pruneSnapshots(keep=new Set()){
+  try{
+    for(const key of Object.keys(sessionStorage)){
+      if(key.startsWith(syncPrefix)&&!keep.has(key))sessionStorage.removeItem(key);
+    }
+  }catch(_){}
+}
+async function snapshotKey(token){
+  try{
+    if(typeof CompressionStream==='undefined'||typeof DecompressionStream==='undefined')return null;
+    const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(syncPrefix+token));
+    return await crypto.subtle.importKey('raw',digest,'AES-GCM',false,['encrypt','decrypt']);
+  }catch(_){return null}
+}
+async function transform(bytes,stream){
+  return new Uint8Array(await new Response(new Blob([bytes]).stream().pipeThrough(stream)).arrayBuffer());
+}
+async function saveSnapshot(state,name,row){
+  if(!state.key||state.full)return;
+  try{
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const data=await transform(JSON.stringify(row),new CompressionStream('gzip'));
+    const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv,additionalData:new TextEncoder().encode(name)},state.key,data);
+    const bytes=new Uint8Array(12+encrypted.byteLength);
+    bytes.set(iv);bytes.set(new Uint8Array(encrypted),12);
+    let binary='';
+    for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+    if(currentGames===state)sessionStorage.setItem(name,btoa(binary));
+  }catch(_){state.full=true}
+}
+async function restoreSnapshot(state,name){
+  if(!state.key)return null;
+  try{
+    const value=sessionStorage.getItem(name);
+    if(!value)return null;
+    const bytes=Uint8Array.from(atob(value),c=>c.charCodeAt(0));
+    const data=await crypto.subtle.decrypt({name:'AES-GCM',iv:bytes.slice(0,12),additionalData:new TextEncoder().encode(name)},state.key,bytes.slice(12));
+    return JSON.parse(new TextDecoder().decode(await transform(data,new DecompressionStream('gzip'))));
+  }catch(_){return null}
 }
 async function readGames(clubId,state){
   const scope='&club_id=eq.'+Number(clubId);
-  const ids=[];
-  const pageSize=250;
-  for(let offset=0;;offset+=pageSize){
-    const page=await request('/rest/v1/games?select=id'+scope+'&order=game_date.desc.nullslast,id.desc&limit='+pageSize+'&offset='+offset);
-    ids.push(...page.map(row=>row.id));
-    if(page.length<pageSize)break;
+  const endpoint='/rest/v1/courtiq_game_sync?select=';
+  const versions=new Map();
+  for(let offset=0;;offset+=250){
+    const page=await request(endpoint+'id,revision'+scope+'&order=game_date.desc.nullslast,id.desc&limit=250&offset='+offset);
+    for(const row of page)versions.set(row.id,row.revision);
+    if(page.length<250)break;
   }
-  const orderedIds=[...new Set(ids)];
-  const now=Date.now();
-  const visible=new Set(orderedIds);
-  const rows=state.rows;
-  for(const [id,entry] of rows){
-    if(!visible.has(id)||entry.expires<=now)rows.delete(id);
+  function check(){
+    if(currentGames!==state||state.token!==session()?.access_token)throw new Error('Session changed. Please reload.');
   }
-  const missing=orderedIds.filter(id=>!rows.has(id));
-  for(let start=0;start<missing.length;start+=10){
-    if(state!==currentGames||session()?.access_token!==state.token)throw new Error('Session changed. Please reload.');
-    const batch=missing.slice(start,start+10);
-    const result=await request('/rest/v1/games?select=id,external_id,provider,competition,game_date,home_team,away_team,payload,created_at,club_id'+scope+'&id=in.('+batch.join(',')+')');
-    for(const row of result)rows.set(row.id,{row,expires:Date.now()+30000});
+  check();
+  const ids=[...versions.keys()],rows=state.rows;
+  const name=id=>syncPrefix+clubId+'.'+id+'.'+versions.get(id);
+  pruneSnapshots(new Set(ids.map(name)));
+  for(const [id,row] of rows)if(!versions.has(id)||row.revision!==versions.get(id))rows.delete(id);
+  if(state.key===undefined)state.key=await snapshotKey(state.token);
+  const cold=ids.filter(id=>!rows.has(id));
+  for(let i=0;i<cold.length;i+=12){
+    check();
+    await Promise.all(cold.slice(i,i+12).map(async id=>{
+      const row=await restoreSnapshot(state,name(id));
+      if(row&&row.id===id&&row.revision===versions.get(id)&&Number(row.club_id)===Number(clubId))rows.set(id,row);
+    }));
   }
-  return orderedIds.map(id=>rows.get(id)?.row).filter(Boolean);
+  const missing=ids.filter(id=>!rows.has(id));
+  for(let i=0;i<missing.length;i+=10){
+    check();
+    const batch=missing.slice(i,i+10);
+    const result=await request(endpoint+'id,external_id,provider,competition,game_date,home_team,away_team,payload,created_at,club_id,revision,shared_plays'+scope+'&id=in.('+batch.join(',')+')');
+    check();
+    await Promise.all(result.map(async row=>{
+      rows.set(row.id,row);
+      if(row.revision===versions.get(row.id))await saveSnapshot(state,name(row.id),row);
+    }));
+  }
+  return ids.map(id=>rows.get(id)).filter(Boolean);
 }
 function loadPlayers(club){
   return request('/rest/v1/club_players?select=season,roster_status,players(id,name,position,nationality,source_url,analysis)&club_id=eq.'+Number(club.id)+'&season=eq.'+encodeURIComponent(club.season));
