@@ -296,6 +296,7 @@ async function invokeImport(url,clubId=null,retry=true){
   if(!body||typeof body!=='object'){
     throw new Error('CourtIQ import service returned an invalid response.');
   }
+  window.CourtIQData?.clearGames?.();
   return {...body,club_id:body.club_id||chosen};
 }
 
