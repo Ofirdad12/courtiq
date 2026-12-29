@@ -26,6 +26,9 @@ jobs:
         run: |
           node --check data.js
           node --check multi-club-v213.js
+          node --check intelligence-dashboard.js
+          node --check intelligence-export.js
+          node tests/test_intelligence_engine.js
           node --check coach.js
           node --check app.js
           node --check app-actions-v194.js
@@ -189,3 +192,4 @@ jobs:
           grep -q 'createUser' supabase/functions/create-pilot-account/index.ts
           grep -q 'pilot_invites' supabase/functions/create-pilot-account/index.ts
           grep -q 'club_members' supabase/functions/create-pilot-account/index.ts
+

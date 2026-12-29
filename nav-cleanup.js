@@ -15,6 +15,7 @@
     ${navItem('▶','Video Intelligence','video-intelligence',true)}
     ${navItem('▤','Reports','reports')}
     ${navItem('◈','Season Memory','season')}
+    <a class="cq-nav-item" href="predictions.html" style="text-decoration:none"><span>◈</span><b>NBA / EuroLeague Intelligence</b></a>
     ${navItem('+','Import Game','import')}
     <small class="cq-nav-label">GAME DAY</small>
     ${navItem('●','Live Bench','live')}
@@ -70,3 +71,4 @@
   if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',scheduleSync,{once:true});else scheduleSync();
   window.CourtIQNavigation={sync:syncNavigation,historyLocation:'games-only',version:VERSION};
 })();
+

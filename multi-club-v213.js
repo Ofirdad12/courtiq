@@ -166,6 +166,35 @@ async function workspace(){
   }
   return {club,clubs:available,games:games||[],clubPlayers:clubPlayers||[]};
 }
+// Read-only NBA/EuroLeague analytics: only the fields used by the engine, no PBP, no persistent cache.
+async function intelligenceWorkspace(){
+  const {club}=await resolveClub(),rows=[],revisionTimes={};
+  const select=[
+    'id','external_id','provider','competition','game_date','home_team','away_team','created_at','source_url',
+    'hs:payload->ui->hs','as:payload->ui->as','raw:payload->ui->raw','players:payload->ui->players',
+    'status:payload->ui->status','game_status:payload->ui->gameStatus','is_live:payload->ui->isLive',
+    'quarters:payload->ui->quarters','game_minutes:payload->ui->gameMinutes',
+    'verified:payload->verified','validation:payload->validation','payload_source:payload->>source_url','imported_at:payload->>imported_at'
+  ].join(',');
+  const scope='&club_id=eq.'+Number(club.id);
+  for(let offset=0;;offset+=200){
+    const page=await request('/rest/v1/games?select='+encodeURIComponent(select)+scope+'&provider=in.(NBA,EUROLEAGUE)&order=id.asc&limit=200&offset='+offset);
+    if(!Array.isArray(page))throw new Error('Invalid games response');
+    rows.push(...page);if(page.length<200)break;
+  }
+  for(let i=0;i<rows.length;i+=100){
+    const ids=rows.slice(i,i+100).map(x=>Number(x.id)).join(',');
+    for(let offset=0;;offset+=200){
+      const page=await request('/rest/v1/game_revisions?select=game_id,changed_at'+scope+'&game_id=in.('+ids+')&order=changed_at.desc,id.desc&limit=200&offset='+offset);
+      if(!Array.isArray(page))throw new Error('Revision metadata unavailable');
+      for(const x of page)if(!revisionTimes[String(x.game_id)])revisionTimes[String(x.game_id)]=x.changed_at;
+      if(page.length<200)break;
+    }
+  }
+  if(activeClubId()!==Number(club.id)||!session()?.access_token)throw new Error('Club or session changed; reload.');
+  return {club,rows,revisionTimes};
+}
+
 async function importOfficialGame(url,clubId=null){
   const chosen=clubId?Number(clubId):Number((await resolveClub()).club.id);
   if(!chosen)throw new Error('Select a club before importing a game.');
@@ -203,7 +232,7 @@ async function productHealth(){
 function install(){
   const d=window.CourtIQData;if(!d||d.__multiClubV213)return false;
   const oldSignOut=d.signOut;
-  Object.assign(d,{clearGames,clubs,activeClubId,setActiveClub,workspace,importOfficialGame,playerIntelligence,comparisonPlayers,productHealth});
+  Object.assign(d,{clearGames,clubs,activeClubId,setActiveClub,workspace,intelligenceWorkspace,importOfficialGame,playerIntelligence,comparisonPlayers,productHealth});
   d.signOut=()=>{clearGames();rememberClub(null);return oldSignOut?.()};
   d.__multiClubV213=true;
   return true;
@@ -228,3 +257,4 @@ if(typeof window!=='undefined'){
   window.addEventListener('courtiq:club-changed',renderSwitcher);
 }
 })();
+
