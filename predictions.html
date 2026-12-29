@@ -3,12 +3,13 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CourtIQ Predictions | תחזית משחק</title>
 <style>
-*{box-sizing:border-box}body{margin:0;background:#081322;color:#ecf4ff;font:16px/1.55 Arial,sans-serif}main{max-width:940px;margin:auto;padding:24px 5% 60px}nav,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}nav{padding-bottom:18px;border-bottom:1px solid #28405a}nav b{letter-spacing:1px}span,a,small{color:#65ebc4}h1{font-size:clamp(30px,5vw,45px);margin:28px 0 0;letter-spacing:-1px}p,summary,label{color:#b7c9dd}p{margin:8px 0 16px}section,article{background:#102139;padding:20px;border:1px solid #28405a;border-radius:18px;margin:14px 0}select,input,button{font:inherit;background:#091727;color:white;border:1px solid #35516a;border-radius:10px;padding:10px;min-width:0;width:100%;margin-top:5px;color-scheme:dark}button{cursor:pointer;width:auto;background:#66ebc5;color:#071a23;font-weight:bold}label{flex:1;min-width:145px;font-size:14px}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}.pair label{min-width:0}article{margin:0;overflow-wrap:anywhere}strong{display:block;font-size:clamp(27px,5vw,44px);color:#65ebc4}article+article strong{color:#ffbb73}#bar{height:9px;background:#ffbb73;border-radius:8px;overflow:hidden;margin-top:16px}#fill{height:100%;background:#65ebc4}summary{cursor:pointer}details{margin-top:20px}#status{color:#ffcf91}h2{font-size:21px;margin:0}bdi{display:inline-block}@media(max-width:500px){article,section{padding:13px}.pair{gap:8px}article{font-size:14px}}
+*{box-sizing:border-box}body{margin:0;background:#081322;color:#ecf4ff;font:16px/1.55 Arial,sans-serif}main{max-width:940px;margin:auto;padding:24px 5% 60px}nav,.row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}nav{padding-bottom:18px;border-bottom:1px solid #28405a}nav b{letter-spacing:1px}span,a,small{color:#65ebc4}h1{font-size:clamp(30px,5vw,45px);margin:28px 0 0;letter-spacing:-1px}p,summary,label{color:#b7c9dd}p{margin:8px 0 16px}section,article{background:#102139;padding:20px;border:1px solid #28405a;border-radius:18px;margin:14px 0}select,input,button{font:inherit;background:#091727;color:white;border:1px solid #35516a;border-radius:10px;padding:10px;min-width:0;width:100%;margin-top:5px;color-scheme:dark}button{cursor:pointer;width:auto;background:#66ebc5;color:#071a23;font-weight:bold}label{flex:1;min-width:145px;font-size:14px}.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:14px}.pair label{min-width:0}article{margin:0;overflow-wrap:anywhere}strong{display:block;font-size:clamp(27px,5vw,44px);color:#65ebc4}article+article strong{color:#ffbb73}#bar{height:9px;background:#ffbb73;border-radius:8px;overflow:hidden;margin-top:16px}#fill{height:100%;background:#65ebc4}button[aria-pressed=false]{background:#122a42;color:#d6e8fb}summary{cursor:pointer}details{margin-top:20px}#status{color:#ffcf91}h2{font-size:21px;margin:0}bdi{display:inline-block}@media(max-width:500px){article,section{padding:13px}.pair{gap:8px}article{font-size:14px}}
 </style>
 <main>
 <nav><b dir="ltr">Court<span>IQ</span> / Predictions</b><a href="./">חזרה ל־CourtIQ</a></nav>
 <h1>תחזית משחק</h1>
 <p>סיכויי ניצחון ויחסים הוגנים לפי תוצאות עבר</p>
+<div class="pair" dir="ltr"><button id="el">EuroLeague · 40 דקות</button><button id="nba">NBA · 48 דקות</button></div>
 <div class="row"><small id="club"></small><button id="demo">הצגת דוגמה</button></div>
 <p id="status" role="status">טוען משחקים…</p>
 <section id="setup" hidden>
@@ -17,7 +18,7 @@
 </section>
 <div aria-live="polite" id="result"></div>
 <details><summary>איך חושבה התחזית?</summary>
-<p>לכל קבוצה נלקחים עד 15 המשחקים האחרונים לפני התאריך שבחרת באותה עונה ומסגרת, כולל הארכות. נדרשים לפחות 5 לכל קבוצה. משחקים ללא תאריך, עם תוצאה חסרה או שוויון, ומשחקים שסומנו כחיים או כמתוכננים מסוננים. יש לוודא שהתוצאות השמורות סופיות.</p>
+<p>לכל קבוצה נלקחים עד 15 המשחקים האחרונים לפני התאריך שבחרת באותה עונה ומסגרת, כולל הארכות. לכל ליגה מדגם נפרד, לפי תוצאות סופיות ללא המרה בין 40 ל־48 דקות. נדרשים לפחות 5 לכל קבוצה. משחקים ללא תאריך, עם תוצאה חסרה או שוויון, ומשחקים שסומנו כחיים או כמתוכננים מסוננים. יש לוודא שהתוצאות השמורות סופיות.</p>
 <p>בכל אחת מ־10,000 הדגימות נבחר משחק אקראי לכל קבוצה. הניקוד שלה הוא ממוצע הנקודות שקלעה והנקודות שספגה היריבה במשחק שנדגם לה. שוויון מתחלק שווה בשווה. היחס העשרוני ההוגן הוא 1 חלקי הסתברות הניצחון, ללא עמלה. התוצאה הצפויה מחושבת מממוצעי המדגם.</p>
 <p>זהו מודל ניסיוני ללא תיקון לביתיות, פציעות או חוזק היריבות. מספר הדגימות אינו מגדיל את מספר המשחקים בפועל. היחסים אינם ציטוטי שוק או המלצת הימורים.</p></details>
 </main>
@@ -27,7 +28,27 @@
 const $=id=>document.getElementById(id), W=window.CourtIQSeasonWorkbench;
 let games=[],sample=false,version=0;
 const today=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Jerusalem'}).format(new Date());
-const scope=e=>JSON.stringify([e.season,e.g.comp||'מסגרת חסרה']);
+let competition='EuroLeague',all=[];
+function classify(g){
+ const label=[g._provider,g.comp,g.competition,g.sourceUrl,g.source_url].join(' ');
+ if(/wnba|women|נשים|summer league|g[ -]?league|eurocup|pre[ -]?season|י?ורוליג נשים/i.test(label))return '';
+ if(/\bnba(?:\b|_)|נבא|אן בי איי|national basketball association/i.test(label))return 'NBA';
+ if(/euro[ -]?league|יורוליג|euroleaguebasketball\.net\/.*euroleague\//i.test(label))return 'EuroLeague';
+ return '';
+}
+const scope=e=>JSON.stringify([e.season,e.g.comp||competition]);
+function selectCompetition(name){
+ competition=name;
+ $('nba').setAttribute('aria-pressed',name==='NBA');
+ $('el').setAttribute('aria-pressed',name==='EuroLeague');
+ $('setup').hidden=true;$('result').replaceChildren();
+ if(!all.length)return;
+ show(all,aliases);
+}
+let aliases=new Map();
+$('el').onclick=()=>selectCompetition('EuroLeague');
+$('nba').onclick=()=>selectCompetition('NBA');
+selectCompetition(competition);
 function options(id,values,title=x=>x){
  $(id).replaceChildren(...values.map(v=>new Option(title(v),v)));
 }
@@ -79,21 +100,22 @@ function draw(){
  out.append(check);
 }
 function show(entries,links){
- const data=W.prepare(entries,false,links);
+ all=entries;aliases=links||new Map();
+ const data=W.prepare(entries.filter(([,g])=>classify(g)===competition),false,aliases);
  games=data.entries.filter(({date,g})=>date!=null&&date<=W.dateValue(today)&&[g.hs,g.as].every(v=>/^\d+$/.test(String(v))&&+v>0)&&+g.hs!==+g.as&&!g.isLive&&!/live|scheduled|progress|postpon|cancel|upcoming/i.test(g.status||'')).sort((a,b)=>b.date-a.date);
- $('status').textContent=games.length?(sample?'נתוני דוגמה פיקטיביים בלבד':'נמצאו '+games.length+' משחקים. יש לוודא שהתוצאות סופיות.'):'אין משחקים מתאימים. יש לשמור משחקים עם תאריכים ותוצאות ב־CourtIQ.';
+ $('status').textContent=games.length?(sample?'נתוני דוגמה פיקטיביים בלבד':'נמצאו '+games.length+' משחקים. יש לוודא שהתוצאות סופיות.'):'אין משחקים מתאימים ב־'+competition+'. יש לשמור משחקים עם תאריכים ותוצאות ב־CourtIQ.';
  if(!games.length)return;
  options('league',[...new Set(games.map(scope))],v=>JSON.parse(v).join(' · '));
  $('date').value=today;$('setup').hidden=false;choose();
 }
 async function load(example){
- const ticket=++version;sample=example;
+ const ticket=++version;sample=example;all=[];
  $('setup').hidden=true;$('result').replaceChildren();$('club').textContent='';
  $('demo').textContent=example?'חזרה לנתונים שלי':'הצגת דוגמה';
  $('status').textContent='טוען משחקים…';
  if(example){
  const names=['גליל','כרמל','נגב','שרון'];
- show(Array.from({length:40},(_,i)=>['db_'+i,{_dbId:i+1,date:'2025-10-'+String(1+Math.floor(i/2)).padStart(2,'0'),season:'2025/26',comp:'ליגת הדגמה',home:names[i%4],away:names[(i+1+Math.floor(i/4)%3)%4],hs:70+i*13%23,as:68+i*7%24}]));return;
+ show(Array.from({length:80},(_,i)=>['db_'+i,{_dbId:i+1,date:'2025-10-'+String(1+Math.floor(i%40/2)).padStart(2,'0'),season:'2025/26',comp:(i<40?"EuroLeague":"NBA")+" · הדגמה",home:names[i%4],away:names[(i+1+Math.floor(i/4)%3)%4],hs:(i<40?70:102)+i*13%23,as:(i<40?68:99)+i*7%24}]));return;
  }
  try{
  if(!window.CourtIQMultiClub||!W)throw Error();
@@ -103,7 +125,7 @@ async function load(example){
  $('club').textContent=club.name;
  let links=new Map();
  try{links=new Map(JSON.parse(localStorage.getItem('cq.team.names.v1.'+club.id)||'[]'))}catch{}
- show(rows.map(r=>['db_'+r.id,{...r.payload?.ui,_dbId:r.id}]),links);
+ show(rows.map(r=>['db_'+r.id,{...r.payload?.ui,_provider:r.provider||r.payload?.ui?._provider,_dbId:r.id}]),links);
  }catch{if(ticket===version)$('status').textContent='טעינת המשחקים נכשלה. בדוק את החיבור והכניסה למועדון ורענן את העמוד.'}
 }
 $('demo').onclick=()=>load(!sample);
